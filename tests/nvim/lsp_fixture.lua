@@ -29,17 +29,22 @@ input:read_start(function(err, chunk)
     local message = vim.json.decode(buffer:sub(header + 4, header + 3 + length))
     buffer = buffer:sub(header + 4 + length)
     if message.method == 'initialize' then
-      send({
-        jsonrpc = '2.0',
-        id = message.id,
-        result = {
-          capabilities = {
-            textDocumentSync = { openClose = true, change = 1 },
-            hoverProvider = true,
-            positionEncoding = 'utf-16',
+      vim.defer_fn(function()
+        send({
+          jsonrpc = '2.0',
+          id = message.id,
+          result = {
+            capabilities = {
+              textDocumentSync = { openClose = true, change = 1 },
+              hoverProvider = true,
+              definitionProvider = true,
+              referencesProvider = true,
+              documentHighlightProvider = true,
+              positionEncoding = 'utf-16',
+            },
           },
-        },
-      })
+        })
+      end, 350)
     elseif message.method == 'textDocument/didOpen' then
       send({
         jsonrpc = '2.0',
@@ -59,6 +64,35 @@ input:read_start(function(err, chunk)
       })
     elseif message.method == 'textDocument/hover' then
       send({ jsonrpc = '2.0', id = message.id, result = { contents = 'User LSP hover' } })
+    elseif message.method == 'textDocument/definition' then
+      send({
+        jsonrpc = '2.0',
+        id = message.id,
+        result = {
+          uri = message.params.textDocument.uri:gsub('ReviewQueue%.swift$', 'Selection.swift'),
+          range = { start = { line = 4, character = 0 }, ['end'] = { line = 4, character = 1 } },
+        },
+      })
+    elseif message.method == 'textDocument/references' then
+      local locations = {}
+      if message.params.position.character == 0 then
+        for _, line in ipairs({ 0, 2 }) do
+          locations[#locations + 1] = {
+            uri = message.params.textDocument.uri,
+            range = { start = { line = line, character = 0 }, ['end'] = { line = line, character = 1 } },
+          }
+        end
+      end
+      send({ jsonrpc = '2.0', id = message.id, result = locations })
+    elseif message.method == 'textDocument/documentHighlight' then
+      send({
+        jsonrpc = '2.0',
+        id = message.id,
+        result = {
+          { range = { start = { line = 0, character = 0 }, ['end'] = { line = 0, character = 1 } } },
+          { range = { start = { line = 2, character = 0 }, ['end'] = { line = 2, character = 1 } } },
+        },
+      })
     elseif message.method == 'shutdown' then
       send({ jsonrpc = '2.0', id = message.id, result = vim.NIL })
     elseif message.method == 'exit' then

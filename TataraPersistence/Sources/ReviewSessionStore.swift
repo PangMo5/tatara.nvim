@@ -33,6 +33,17 @@ private struct ReviewListing {
   var excerpt: String
 }
 
+// MARK: - RecentReviewVisit
+
+@Table
+private struct RecentReviewVisit {
+  let owner: String
+  let repository: String
+  let number: Int
+  var visitedAt: Double
+  var payload: String
+}
+
 // MARK: - ReviewSessionStore
 
 public actor ReviewSessionStore {
@@ -74,6 +85,18 @@ public actor ReviewSessionStore {
         ) STRICT
         """).execute(db)
       try #sql("CREATE INDEX \"savedReviewSessions_owner\" ON \"savedReviewSessions\" (\"owner\")").execute(db)
+    }
+    migrator.registerMigration("Create recent review visits") { db in
+      try #sql("""
+        CREATE TABLE "recentReviewVisits" (
+          "owner" TEXT NOT NULL,
+          "repository" TEXT NOT NULL,
+          "number" INTEGER NOT NULL,
+          "visitedAt" REAL NOT NULL,
+          "payload" TEXT NOT NULL,
+          PRIMARY KEY ("owner", "repository", "number")
+        ) STRICT
+        """).execute(db)
     }
     try migrator.migrate(database)
     return Self(database)
@@ -123,10 +146,14 @@ public actor ReviewSessionStore {
   }
 
   public func list(_ identity: ReviewSessionIdentity) async throws -> [SavedReviewSummary] {
-    let owner = Self.owner(identity)
-    let repository = identity.repository.description
+    try await list(account: identity.account, repository: identity.repository)
+  }
+
+  public func list(account: String, repository: RepositoryID) async throws -> [SavedReviewSummary] {
+    let owner = Self.owner(account: account, repository: repository)
+    let name = repository.description
     return try await database.read { db in
-      try SavedReviewSession.where { $0.owner.eq(owner) && $0.repository.eq(repository) }
+      try SavedReviewSession.where { $0.owner.eq(owner) && $0.repository.eq(name) }
         .order { $0.updatedAt.desc() }
         .select { ReviewListing.Columns(
           id: $0.id,
@@ -165,6 +192,53 @@ public actor ReviewSessionStore {
     }
   }
 
+  public func read(_ identity: ReviewSessionIdentity, id: String) async throws -> ReviewSessionState {
+    let owner = Self.owner(identity)
+    let repository = identity.repository.description
+    return try await database.read { db in
+      guard
+        let row = try SavedReviewSession.where({ $0.id.eq(id) && $0.owner.eq(owner) && $0.repository.eq(repository) })
+          .fetchOne(db)
+      else { throw TataraError(.revisionChanged) }
+      return try Self.decode(row.payload)
+    }
+  }
+
+  public func record(_ visit: ReviewVisit) async throws {
+    try visit.position.validate()
+    let owner = Self.owner(visit.identity)
+    let repository = visit.identity.repository.description
+    let number = visit.identity.number
+    let payload = String(decoding: try JSONEncoder().encode(visit), as: UTF8.self)
+    try await database.write { db in
+      try #sql("""
+        INSERT INTO "recentReviewVisits" ("owner", "repository", "number", "visitedAt", "payload")
+        VALUES (\(bind: owner), \(bind: repository), \(bind: number), \(bind: visit.visitedAt), \(bind: payload))
+        ON CONFLICT ("owner", "repository", "number") DO UPDATE
+        SET "visitedAt" = excluded."visitedAt", "payload" = excluded."payload"
+        WHERE excluded."visitedAt" >= "recentReviewVisits"."visitedAt"
+        """).execute(db)
+      try #sql("""
+        DELETE FROM "recentReviewVisits"
+        WHERE "owner" = \(bind: owner) AND "repository" = \(bind: repository) AND "number" NOT IN (
+          SELECT "number" FROM "recentReviewVisits"
+          WHERE "owner" = \(bind: owner) AND "repository" = \(bind: repository)
+          ORDER BY "visitedAt" DESC, "number" DESC LIMIT 20
+        )
+        """).execute(db)
+    }
+  }
+
+  public func recent(account: String, repository: RepositoryID) async throws -> [ReviewVisit] {
+    let owner = Self.owner(account: account, repository: repository)
+    let name = repository.description
+    return try await database.read { db in
+      try RecentReviewVisit.where { $0.owner.eq(owner) && $0.repository.eq(name) }
+        .order { $0.visitedAt.desc() }
+        .fetchAll(db).map { try JSONDecoder().decode(ReviewVisit.self, from: Data($0.payload.utf8)) }
+    }
+  }
+
   // MARK: Private
 
   private let database: any DatabaseWriter
@@ -177,7 +251,11 @@ public actor ReviewSessionStore {
   }
 
   private static func owner(_ identity: ReviewSessionIdentity) -> String {
-    "\(identity.repository.forge.rawValue):\(identity.repository.host):\(identity.account)"
+    owner(account: identity.account, repository: identity.repository)
+  }
+
+  private static func owner(account: String, repository: RepositoryID) -> String {
+    "\(repository.forge.rawValue):\(repository.host):\(account)"
   }
 
   private static func key(_ identity: ReviewSessionIdentity) throws -> String {

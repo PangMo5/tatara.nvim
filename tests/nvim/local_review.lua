@@ -2,17 +2,33 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 
 local api, T = vim.api, require('tatara')
+local original_tab = api.nvim_get_current_tabpage()
 local root = vim.fn.tempname()
 local repo = root .. '/repo'
 vim.fn.mkdir(repo, 'p')
 vim.env.XDG_DATA_HOME = root .. '/data'
 local events, errors, clipboard = {}, {}, nil
+local picked_pr, choose_pr
 vim.keymap.set('n', '<C-x>', '<Cmd>close<CR>')
+local welcome = api.nvim_create_buf(true, true)
+api.nvim_buf_set_name(welcome, 'ministarter://fixture/welcome')
+api.nvim_buf_set_lines(welcome, 0, -1, false, { 'Unrelated buffer contents' })
+vim.bo[welcome].bufhidden = 'wipe'
+vim.keymap.set('n', '<A-,>', function()
+  api.nvim_set_current_buf(welcome)
+end, { desc = 'Previous Buffer' })
 T.setup({
   backend = vim.env.TATARA_TEST_BACKEND,
   language = 'en',
   layout = { stacked_below = 1 },
   reduce_motion = true,
+  select = function(items, opts, done)
+    if opts.kind == 'tatara.pull_requests' then
+      picked_pr, choose_pr = items[1], done
+    else
+      done(nil)
+    end
+  end,
   notify = function(message, level)
     if level == vim.log.levels.ERROR then
       errors[#errors + 1] = message
@@ -89,6 +105,21 @@ local function close_content(side)
   assert(vim.deep_equal(api.nvim_win_get_cursor(win), cursor) and vim.wo[win].wrap == wrap)
   assert(api.nvim_get_current_win() == win)
 end
+local function attempt_buffer_switch(win)
+  api.nvim_set_current_win(win)
+  local before = T.get_context()
+  local buf = api.nvim_win_get_buf(win)
+  local cursor = api.nvim_win_get_cursor(win)
+  api.nvim_feedkeys(vim.keycode('<A-,>'), 'mx', false)
+  wait('Restore the review buffer after external buffer navigation', function()
+    return api.nvim_win_get_buf(win) == buf
+  end)
+  local after = T.get_context()
+  assert(vim.deep_equal(after.windows, before.windows) and after.view == before.view)
+  assert(vim.deep_equal(api.nvim_win_get_cursor(win), cursor))
+  assert(api.nvim_buf_get_lines(welcome, 0, -1, false)[1] == 'Unrelated buffer contents')
+  assert(vim.bo[welcome].bufhidden == 'wipe')
+end
 local function run()
   git('init', '-q', '-b', 'base')
   git('config', 'user.name', 'Tatara fixture')
@@ -116,10 +147,72 @@ local function run()
   vim.cmd.cd(vim.fn.fnameescape(repo))
   local context = open(head, '--no-worktree')
   assert(context.merge_base == merge_base)
+  T.overview()
+  api.nvim_set_current_win(context.windows.right)
+  T.combined()
+  api.nvim_set_current_tabpage(original_tab)
+  wait('Finish the diff while the review tab is in the background', function()
+    local session = require('tatara.chrome').sessions[context.tab]
+    return session.pending_file_view ~= nil
+  end)
+  assert(api.nvim_get_current_tabpage() == original_tab, 'A background diff stole focus')
+  api.nvim_set_current_tabpage(context.tab)
+  wait('Resume the pending diff', function()
+    return T.get_context().view == 'combined'
+  end)
+  context = T.get_context()
+  local local_session = require('tatara.chrome').sessions[context.tab]
+  local original_call = local_session.call
+  local_session.call = function(self, method, params, done, ...)
+    if method ~= 'pulls' then
+      return original_call(self, method, params, done, ...)
+    end
+    assert(params.kind == 'pullRequest')
+    done({
+      items = {
+        {
+          kind = 'pullRequest',
+          title = 'Another review',
+          author = 'fixture',
+          id = { number = 75, repository = { owner = 'fixture', name = 'review', host = 'github.com' } },
+        },
+      },
+    })
+  end
+  api.nvim_feedkeys(vim.keycode('<C-p>'), 'mx', false)
+  assert(picked_pr and picked_pr.id.number == 75)
+  choose_pr(nil)
+  assert(T.get_context().kind == 'localComparison' and T.get_context().head == head)
+  local launch, original_start = nil, T.start
+  T.start = function(opts)
+    launch = opts
+  end
+  api.nvim_feedkeys(vim.keycode('<C-p>'), 'mx', false)
+  choose_pr(picked_pr)
+  T.start, local_session.call = original_start, original_call
+  assert(launch and launch.repository == 'fixture/review' and launch.number == 75)
+  assert(vim.uv.fs_realpath(launch.cwd) == vim.uv.fs_realpath(repo))
   local paths = table.concat(api.nvim_buf_get_lines(api.nvim_win_get_buf(context.windows.files), 0, -1, false), '\n')
   assert(paths:find('after name.txt', 1, true) and not paths:find('base.txt', 1, true), paths)
+  attempt_buffer_switch(context.windows.right)
+  attempt_buffer_switch(context.windows.files)
   close_content('right')
   close_content('left')
+  local content = T.get_context().windows
+  local moved_buffer = api.nvim_win_get_buf(content.right)
+  api.nvim_set_current_win(content.right)
+  vim.cmd('wincmd T')
+  local detached_tab = api.nvim_get_current_tabpage()
+  local detached_win = api.nvim_get_current_win()
+  wait('Keep only the review pane in the review tab', function()
+    return api.nvim_win_get_buf(detached_win) ~= moved_buffer
+  end)
+  assert(detached_tab ~= context.tab)
+  api.nvim_set_current_tabpage(context.tab)
+  assert(api.nvim_win_get_buf(T.get_context().windows.right) == moved_buffer)
+  api.nvim_set_current_tabpage(detached_tab)
+  vim.cmd.tabclose()
+  api.nvim_set_current_tabpage(context.tab)
   local pair = T.get_context().windows
   local left, right = api.nvim_win_get_buf(pair.left), api.nvim_win_get_buf(pair.right)
   api.nvim_set_current_win(pair.files)
@@ -139,6 +232,7 @@ local function run()
   assert(T.get_context().side == 'LEFT' and vim.bo.readonly)
   assert(api.nvim_get_current_line() == 'old value')
   assert(not vim.startswith(api.nvim_buf_get_name(0), repo .. '/'))
+  attempt_buffer_switch(T.get_context().windows.left)
   close_content('left')
   vim.cmd('1,2Tatara comment')
   assert(vim.b.tatara_dialog.title == 'Local comments')
@@ -209,6 +303,14 @@ local function run()
   assert(vim.wo.wrap)
   key('gw')
   assert(not vim.wo.wrap)
+  local source_win = T.get_context().windows.right
+  local source_buf = api.nvim_win_get_buf(source_win)
+  local key_description = assert(vim.fn.maparg('q', 'n', false, true).desc)
+  local borrowed = api.nvim_open_win(source_buf, true, { split = 'below', win = source_win })
+  assert(vim.fn.maparg('q', 'n', false, true).desc ~= key_description, 'Review mapping leaked to a user split')
+  api.nvim_set_current_win(source_win)
+  assert(vim.fn.maparg('q', 'n', false, true).desc == key_description)
+  api.nvim_win_close(borrowed, false)
   T.open_file('mixed.txt', { side = 'RIGHT', line = 1, native = true })
   wait('Open immutable snapshot source', function()
     return T.get_context().view == 'diff' and api.nvim_get_current_line() == 'working tree version'
@@ -239,7 +341,29 @@ local function run()
   assert(git('show', snapshot.head .. ':untracked.txt') == 'new file')
   assert(git('show', T.get_context().head .. ':untracked.txt') == 'also changed after the capture')
   assert(contents(index_path) == index_before and git('rev-parse', 'HEAD') == head)
+  api.nvim_set_current_win(T.get_context().windows.right)
+  assert(vim.wo.scrollbind)
+  vim.go.statusline = 'editor global status'
+  api.nvim_exec_autocmds('CursorMoved', {})
+  vim.cmd.new()
+  local personal = api.nvim_get_current_win()
+  local personal_buf = api.nvim_get_current_buf()
+  api.nvim_buf_set_lines(personal_buf, 0, -1, false, { 'Unsaved work in a personal split' })
+  vim.wo[personal].statusline = 'personal status'
+  wait('Clear inherited review scroll binding', function()
+    return not vim.wo[personal].scrollbind
+  end)
+  api.nvim_exec_autocmds('CursorMoved', {})
+  assert(vim.wo[personal].statusline == 'personal status')
+  assert(vim.go.statusline == 'editor global status')
+  local review_tab = api.nvim_get_current_tabpage()
   T.close()
+  assert(api.nvim_tabpage_is_valid(review_tab) and api.nvim_win_is_valid(personal))
+  assert(api.nvim_win_get_buf(personal) == personal_buf and vim.bo[personal_buf].modified)
+  assert(api.nvim_buf_get_lines(personal_buf, 0, -1, false)[1] == 'Unsaved work in a personal split')
+  api.nvim_set_current_tabpage(original_tab)
+  api.nvim_feedkeys(vim.keycode('<A-,>'), 'mx', false)
+  assert(api.nvim_get_current_buf() == welcome, 'Tatara intercepted a buffer switch outside the review')
 end
 local ok, message = xpcall(run, debug.traceback)
 pcall(T.close)

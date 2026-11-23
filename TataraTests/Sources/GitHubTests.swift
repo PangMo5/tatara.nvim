@@ -49,7 +49,7 @@ struct GitHubTests {
     }
     return try JSONSerialization.data(withJSONObject: ["data": ["repository": ["pullRequests": [
       "nodes": nodes,
-      "pageInfo": ["hasNextPage": numbers.count == 100],
+      "pageInfo": ["hasNextPage": numbers.count == 30],
     ]]]])
   }
 
@@ -118,7 +118,8 @@ struct GitHubTests {
     let runner = CommandRunner { executable, arguments, _ in
       #expect(executable == "gh")
       #expect(arguments.contains("github.example.com"))
-      let values: [[String: Any]] = (1 ... 100).map { number in
+      #expect(arguments.last?.contains("per_page=30") == true)
+      let values: [[String: Any]] = (1 ... 30).map { number in
         [
           "number": number,
           "title": "PR",
@@ -191,8 +192,8 @@ struct GitHubTests {
       calls.withLock { $0 += 1 }
       #expect(arguments.contains("graphql"))
       let json = try JSONSerialization.jsonObject(with: Data(#require(input).utf8)) as? [String: Any]
-      #expect((json?["query"] as? String)?.contains("pullRequests(first: 100") == true)
-      return try .init(output: Self.listData(Array(1 ... 100)))
+      #expect((json?["query"] as? String)?.contains("pullRequests(first: 30") == true)
+      return try .init(output: Self.listData(Array(1 ... 30)))
     }
     let page = try await GitHubAdapter(runner: runner).list(RepositoryID("owner/repo"), .pullRequest, 1)
     #expect(calls.withLock { $0 } == 1)
@@ -277,6 +278,7 @@ struct GitHubTests {
         return try .init(output: Self.summaryData([101]))
       }
       #expect(arguments.last?.contains("page=2") == true)
+      #expect(arguments.last?.contains("per_page=30") == true)
       return .init(
         output: Data(
           #"[{"number":101,"title":"PR 101","html_url":"https://github.com/owner/repo/pull/101","state":"open","labels":[]}]"#

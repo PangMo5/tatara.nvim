@@ -13,7 +13,8 @@ local function put(buf, lines)
   vim.bo[buf].modified = false
 end
 function M.origin(s)
-  local win = api.nvim_get_current_win() == s.left_win and s.left_win or s.right_win
+  local focus = api.nvim_get_current_win()
+  local win = focus == s.left_win and s.left_win or s.right_win
   local source = valid(win) and api.nvim_win_call(win, function()
     return s:context()
   end) or {}
@@ -23,17 +24,45 @@ function M.origin(s)
     target = { path = source.path, side = source.side, line = source.line, column = source.column, native = true },
     head = s:revision().head,
     mergeBase = s:revision().mergeBase,
+    list = s.mode == 'list' and {
+      focus = focus,
+      preview = api.nvim_win_get_buf(s.right_win),
+      preview_view = api.nvim_win_call(s.right_win, vim.fn.winsaveview),
+      list_view = valid(s.files_win) and api.nvim_win_call(s.files_win, vim.fn.winsaveview),
+    } or nil,
   }
 end
 function M.restore(s, origin)
   if s.closed then
     return
   end
-  if origin.head ~= s:revision().head or origin.mergeBase ~= s:revision().mergeBase then
+  if origin.list then
+    local list = origin.list
+    if not valid(s.files_win) or not valid(s.right_win) or not api.nvim_buf_is_valid(list.preview) then
+      s:list()
+      return
+    end
+    s.mode = 'list'
+    api.nvim_win_set_buf(s.right_win, list.preview)
+    require('tatara.prose').render(list.preview, s.right_win)
+    s:layout()
+    api.nvim_win_call(s.right_win, function()
+      vim.fn.winrestview(list.preview_view)
+    end)
+    if list.list_view then
+      api.nvim_win_call(s.files_win, function()
+        vim.fn.winrestview(list.list_view)
+      end)
+    end
+    api.nvim_set_current_win(valid(list.focus) and list.focus or s.files_win)
+    require('tatara.chrome').refresh(s, true)
+  elseif origin.head ~= s:revision().head or origin.mergeBase ~= s:revision().mergeBase then
     s:overview()
   elseif origin.mode == 'combined' then
     s:combined()
-  elseif origin.path and (origin.mode == 'diff' or origin.mode == 'unified' or origin.mode == 'source') then
+  elseif origin.path and origin.mode == 'unified' then
+    s:show_file_projection(origin.path, origin.target, true)
+  elseif origin.path and (origin.mode == 'diff' or origin.mode == 'source') then
     s:open_file(origin.path, origin.target)
   elseif origin.mode == 'checks' then
     s:checks()
@@ -58,7 +87,9 @@ function M.open(s, kind, title, body, key, save)
   vim.bo[buf].filetype = 'markdown'
   vim.bo[buf].buftype = 'acwrite'
   vim.bo[buf].bufhidden = 'hide'
-  local cache = s:revision().head .. ':' .. s.detail.item.id.number .. ':' .. key
+  local number = kind ~= 'filters' and s.detail.item.id.number or nil
+  local cache = number and (origin.head .. ':' .. number .. ':' .. key)
+    or table.concat({ 'filters', s.repository, s.list_kind or 'pullRequest', key }, ':')
   put(buf, vim.split(s.composer_drafts[cache] or body or '', '\n', { plain = true }))
   local form = {
     buf = buf,
@@ -67,15 +98,15 @@ function M.open(s, kind, title, body, key, save)
     cache = cache,
     windows = {},
     title = title,
-    head = s:revision().head,
-    mergeBase = s:revision().mergeBase,
-    number = s.detail.item.id.number,
+    head = origin.head,
+    mergeBase = origin.mergeBase,
+    number = number,
   }
   s.form = form
   s.mode = kind
   vim.b[buf].tatara_dialog = {
     title = title,
-    hints = ':write · ' .. C.text('Preview') .. '   <C-w> · ' .. C.text('Move') .. '   Esc · ' .. C.text('Back'),
+    hints = ':write · ' .. C.text('Preview') .. '   <C-w> · ' .. C.text('Move') .. '   Esc/q · ' .. C.text('Back'),
   }
   s.applying_file = true
   api.nvim_win_set_buf(s.right_win, buf)
@@ -110,9 +141,11 @@ function M.open(s, kind, title, body, key, save)
     vim.cmd.stopinsert()
     vim.cmd.write()
   end, { buffer = buf, desc = 'Tatara: preview review' })
-  vim.keymap.set('n', '<Esc>', function()
-    M.close(s, true)
-  end, { buffer = buf, desc = 'Tatara: return to source' })
+  for _, key in ipairs({ '<Esc>', 'q' }) do
+    vim.keymap.set('n', key, function()
+      M.close(s, true)
+    end, { buffer = buf, desc = 'Tatara: return to source' })
+  end
   api.nvim_set_current_win(s.right_win)
   s:layout()
   require('tatara.chrome').refresh(s, true)
@@ -172,6 +205,7 @@ end
 function M.preview(s, lines, title, on_back)
   local form = s.form
   local origin = not form and M.origin(s)
+  s:cancel_files()
   if form then
     M.suspend(s)
   end
@@ -186,7 +220,7 @@ function M.preview(s, lines, title, on_back)
   put(buf, lines)
   vim.bo[buf].modifiable = false
   vim.b[buf].tatara_dialog =
-    { title = title, hints = 'Enter · ' .. C.text('Confirm') .. '   Esc · ' .. C.text('Edit') }
+    { title = title, hints = 'Enter · ' .. C.text('Confirm') .. '   Esc/q · ' .. C.text('Edit') }
   s.applying_file = true
   api.nvim_win_set_buf(s.right_win, buf)
   s.applying_file = false

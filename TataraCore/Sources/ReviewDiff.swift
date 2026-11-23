@@ -192,14 +192,22 @@ public struct ReviewDiff: Equatable, Codable, Sendable {
       let bytes = Array(text.utf8)
       var spans = [DiffSpan]()
       var offset = 0
+      var previous: Change?
       for change in (changes[number] ?? []).sorted(by: { $0.start < $1.start }) {
+        // The same changed token can appear in the context of multiple Difftastic chunks.
+        let duplicate = previous?.start == change.start && previous?.end == change.end &&
+          previous?.highlight == change.highlight
         guard
-          change.start >= offset,
+          change.start >= 0,
+          duplicate || change.start >= offset,
           change.end >= change.start,
           change.end <= bytes.count,
-          String(bytes: bytes[change.start ..< change.end], encoding: .utf8) == change.content
+          bytes[change.start ..< change.end].elementsEqual(change.content.utf8)
         else {
           throw TataraError(.invalidResponse, detail: "Difftastic token coordinates do not match the immutable source.")
+        }
+        if duplicate {
+          continue
         }
         if offset < change.start {
           spans.append(.init(text: String(decoding: bytes[offset ..< change.start], as: UTF8.self)))
@@ -211,6 +219,7 @@ public struct ReviewDiff: Equatable, Codable, Sendable {
           highlight: change.highlight,
         ))
         offset = change.end
+        previous = change
       }
       if offset < bytes.count {
         spans.append(.init(text: String(decoding: bytes[offset...], as: UTF8.self)))

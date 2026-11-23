@@ -46,6 +46,39 @@ public struct RepositoryID: Hashable, Codable, Sendable, CustomStringConvertible
 
 }
 
+// MARK: - PullRequestTarget
+
+public struct PullRequestTarget: Sendable {
+
+  // MARK: Lifecycle
+
+  public init(url: String) throws {
+    let components = URLComponents(string: url)
+    let path = components?.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false) ?? []
+    guard
+      components?.scheme?.lowercased() == "https",
+      let host = components?.host,
+      components?.user == nil,
+      components?.password == nil,
+      components?.port == nil,
+      path.count >= 5,
+      path[0].isEmpty,
+      path[3] == "pull",
+      path[4].utf8.allSatisfy({ (48 ... 57).contains($0) }),
+      let number = Int(path[4]),
+      (1 ... 9_007_199_254_740_991).contains(number)
+    else { throw TataraError(.configuration, detail: "Expected an HTTPS pull request URL: https://HOST/OWNER/REPO/pull/NUMBER.") }
+    repository = try RepositoryID("\(path[1])/\(path[2])", host: host)
+    self.number = number
+  }
+
+  // MARK: Public
+
+  public let repository: RepositoryID
+  public let number: Int
+
+}
+
 // MARK: - ItemKind
 
 public enum ItemKind: String, Codable, CaseIterable, Sendable { case pullRequest, issue, localComparison }

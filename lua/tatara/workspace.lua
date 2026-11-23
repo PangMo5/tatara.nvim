@@ -48,6 +48,84 @@ local content_options = {
   'winfixheight',
 }
 return function(Session, scratch, replace, valid)
+  function Session:is_review_pane(win)
+    return win == self.left_win or win == self.right_win or win == self.files_win or win == self.summary_win
+  end
+
+  function Session:owns_window(win)
+    return valid(win)
+      and api.nvim_win_get_tabpage(win) == self.tab
+      and (self:is_review_pane(win) or self.child_windows[win] ~= nil)
+  end
+
+  function Session:own_child_window(win)
+    self.child_windows[win] = api.nvim_win_get_buf(win)
+  end
+
+  function Session:restore_pane_buffer(win, foreign)
+    local state = self.pane_views[win]
+    if not state then
+      return
+    end
+    state.foreign = foreign
+    vim.schedule(function()
+      if
+        self.closed
+        or not valid(win)
+        or not self:owns_window(win)
+        or self.pane_views[win] ~= state
+        or not api.nvim_buf_is_valid(state.buf)
+        or api.nvim_win_get_buf(win) ~= foreign
+        or self.child_windows[win] == foreign
+      then
+        return
+      end
+      local applying = self.applying_file
+      self.applying_file = true
+      local hidden = vim.bo[foreign].bufhidden
+      if hidden ~= '' and hidden ~= 'hide' then
+        vim.bo[foreign].bufhidden = 'hide'
+      end
+      local ok, err = pcall(api.nvim_win_call, win, function()
+        -- A foreign buffer may be modified. Hide it with its edits intact.
+        vim.cmd.buffer({ args = { tostring(state.buf) }, mods = { hide = true, keepalt = true, keepjumps = true } })
+        vim.fn.winrestview(state.view)
+      end)
+      if hidden ~= '' and hidden ~= 'hide' and api.nvim_buf_is_valid(foreign) then
+        vim.bo[foreign].bufhidden = hidden
+      end
+      self.applying_file = applying
+      if not ok then
+        error(err, 0)
+      end
+      state.foreign = nil
+      self:update_sticky()
+    end)
+  end
+
+  function Session:detach_transient_buffer(win, buf)
+    local name = api.nvim_buf_get_name(buf)
+    if self:owns_window(win) or not vim.startswith(name, 'tatara://' .. self.id .. '/') then
+      return
+    end
+    vim.schedule(function()
+      local external = self.external_navigation and self.external_navigation[win]
+      if
+        not self.closed
+        and valid(win)
+        and api.nvim_win_get_buf(win) == buf
+        and not self:owns_window(win)
+        and not (external and external.origin.buf == buf)
+        and not vim.bo[buf].modified
+        and #vim.fn.win_findbuf(buf) > 1
+      then
+        -- A native split or wincmd T can copy a transient view. Keep the new
+        -- window available while the original remains owned by the review.
+        api.nvim_win_set_buf(win, api.nvim_create_buf(true, false))
+      end
+    end)
+  end
+
   function Session:close_content_window(win, force)
     self.closing_content_win = win
     local ok, err = pcall(api.nvim_win_close, win, force)
@@ -55,11 +133,15 @@ return function(Session, scratch, replace, valid)
     if not ok then
       error(err, 0)
     end
+    self.pane_views[win] = nil
   end
 
   function Session:remember_content_window(win)
     local role = win == self.right_win and 'right_win' or 'left_win'
-    local buf = api.nvim_win_get_buf(win)
+    local previous = self.pane_views[win]
+    local current = api.nvim_win_get_buf(win)
+    local buf = previous and api.nvim_buf_is_valid(previous.buf) and previous.foreign == current and previous.buf
+      or current
     local options = {}
     for _, name in ipairs(content_options) do
       options[name] = vim.wo[win][name]
@@ -74,7 +156,7 @@ return function(Session, scratch, replace, valid)
     local position = api.nvim_win_call(win, function()
       return { view = vim.fn.winsaveview(), cwd = vim.fn.haslocaldir() == 1 and vim.fn.getcwd() or nil }
     end)
-    state.view, state.cwd = position.view, position.cwd
+    state.view, state.cwd = buf == current and position.view or previous.view, position.cwd
     -- Keep the existing buffer alive through :close, including review previews
     -- whose normal lifetime is tied to the window.
     local bufhidden = vim.bo[buf].bufhidden
@@ -178,12 +260,13 @@ return function(Session, scratch, replace, valid)
     local source = vim.b[buf].tatara or self.extra_sources[buf]
     return row and source and vim.tbl_extend('force', source, { line = row }) or source
   end
-  function Session:adopt_source(buf)
-    if not self.current_result or not self.detail then
+  function Session:adopt_source(buf, result)
+    result = result or self.current_result
+    if not result or not self.detail then
       return
     end
     local name = vim.fs.normalize(api.nvim_buf_get_name(buf))
-    for side, workspace in pairs({ RIGHT = self.current_result.workspace, LEFT = self.current_result.baseWorkspace }) do
+    for side, workspace in pairs({ RIGHT = result.workspace, LEFT = result.baseWorkspace }) do
       if known(workspace) then
         local prefix = vim.fs.normalize(workspace.root) .. '/'
         if name:sub(1, #prefix) == prefix then
@@ -231,7 +314,7 @@ return function(Session, scratch, replace, valid)
     end
   end
   function Session:summary_lines(item, detail)
-    if self.opts.local_base then
+    if item.kind == 'localComparison' then
       local comparison = enum(detail.metadata, 'localComparison')
       local revision = detail.revision
       local head = known(comparison.worktreeParent) and t('Worktree snapshot') or comparison.head
@@ -519,27 +602,71 @@ return function(Session, scratch, replace, valid)
       self:combined(true, node.path)
       return
     end
-    local generation = self:cancel_files()
-    local function show(result)
+    self:show_file_projection(node.path, nil, false, function()
       if
-        self.closed
-        or generation ~= self.file_generation
-        or not valid(self.files_win)
+        not valid(self.files_win)
         or api.nvim_get_current_win() ~= self.files_win
         or api.nvim_get_current_buf() ~= self.files_buf
       then
-        return
+        return false
       end
       local selected = self.rows[api.nvim_win_get_cursor(self.files_win)[1]]
-      if not selected or selected.path ~= node.path then
-        return
-      end
-      self:project({ result }, false, nil, false, true)
-      self:emit('FilePreviewed', { path = node.path })
-    end
-    self.file_request = self:call('file', { path = node.path, checkout = false }, show, true, function(message)
-      show({ path = node.path, error = message })
+      return selected and selected.path == node.path
     end)
+  end
+  function Session:show_file_projection(path, target, focus, accept)
+    local comment = target and target.comment
+    local existing = comment and self.mode == 'combined' and self.projection_results or {}
+    local slot
+    for index, result in ipairs(existing) do
+      if result.path == path then
+        slot = index
+        break
+      end
+    end
+    local generation = self:cancel_files()
+    local origin = api.nvim_get_current_win()
+    local function show(result)
+      self:present_file_view(generation, function()
+        if not accept or accept() then
+          local focused = focus and api.nvim_get_current_win() == origin
+          local results = slot and vim.list_extend({}, existing) or {}
+          results[slot or 1] = result
+          if focused and comment then
+            require('tatara.navigation').keep_projection(self)
+          end
+          self:project(results, slot ~= nil, target, focused, true)
+          if focused and comment and not self:focus_visible_comment(comment) then
+            self:reader(comment)
+          end
+          if focus then
+            self:emit('FileOpened', self:context())
+          else
+            self:emit('FilePreviewed', { path = path })
+          end
+        end
+      end)
+    end
+    local reveal = comment and { line = target.line, side = target.side } or nil
+    self.file_request = self:call(
+      'file',
+      { path = path, checkout = false, reveal = reveal },
+      show,
+      true,
+      function(message)
+        if not comment then
+          show({ path = path, error = message })
+          return
+        end
+        self:present_file_view(generation, function()
+          if api.nvim_get_current_win() == origin then
+            C.notify(message, vim.log.levels.WARN)
+            self:reader(comment)
+          end
+        end)
+        return true
+      end
+    )
   end
   function Session:fold(expand)
     local node = self.rows[api.nvim_win_get_cursor(self.files_win)[1]]
@@ -591,9 +718,24 @@ return function(Session, scratch, replace, valid)
       require('tatara.forms').close(self, false)
     end
     self:cancel_files()
-    local context = self:context()
-    if self:source_at_cursor() then
-      self.view_position = { line = context.line, column = context.column, side = context.side, head = context.head }
+    local win = api.nvim_get_current_win()
+    if win ~= self.left_win and win ~= self.right_win then
+      win = valid(self.active_source_win) and self.active_source_win or self.right_win
+    end
+    if valid(win) then
+      api.nvim_win_call(win, function()
+        if self:source_at_cursor() then
+          local context = self:context()
+          self.view_position = {
+            path = context.path,
+            line = context.line,
+            column = context.column,
+            side = context.side,
+            head = context.head,
+            merge_base = context.merge_base,
+          }
+        end
+      end)
     end
     local buf = mode == 'overview' and self.overview_buf or scratch('tatara://' .. self.id .. '/' .. mode, 'markdown')
     replace(buf, vim.split(table.concat(lines, '\n'), '\n', { plain = true }))
@@ -613,6 +755,68 @@ return function(Session, scratch, replace, valid)
     self.mode = mode
     self:layout()
   end
+  function Session:show_projection_buffer(side, buf, paired)
+    if side == 'LEFT' and not valid(self.left_win) then
+      self.left_win = api.nvim_open_win(buf, false, { split = 'left', win = self.right_win })
+    end
+    local win = side == 'LEFT' and self.left_win or self.right_win
+    local applying = self.applying_file
+    self.applying_file = true
+    if api.nvim_win_get_buf(win) ~= buf then
+      api.nvim_win_set_buf(win, buf)
+    end
+    self.applying_file = applying
+    vim.wo[win].number = false
+    vim.wo[win].relativenumber = false
+    vim.wo[win].diff = false
+    vim.wo[win].wrap = self.wrap ~= false
+    vim.wo[win].scrollbind = paired
+    vim.wo[win].foldmethod = 'manual'
+    vim.wo[win].foldenable = false
+    vim.wo[win].cursorline = win == api.nvim_get_current_win()
+    return win
+  end
+  function Session:restore_projection(win, buf, doc)
+    local paired = doc.wide and vim.o.columns >= C.get().layout.stacked_below
+    local cursor = api.nvim_win_get_cursor(win)
+    self:cancel_files()
+    if
+      doc.results ~= self.projection_results
+      or self.projection_paired ~= paired
+      or (not paired and buf == self.projection_buffers.LEFT)
+    then
+      local position = self:context()
+      self:project(doc.results, doc.combined, position, true, doc.wide)
+      return
+    end
+    local target
+    self.mode = doc.combined and 'combined' or 'unified'
+    self.last_diff_mode = self.mode
+    self.path = not doc.combined and doc.results[1].path or nil
+    for side, id in pairs(self.projection_buffers) do
+      if side == 'RIGHT' or paired then
+        local shown = self:show_projection_buffer(side, id, paired)
+        if id == buf then
+          target = shown
+        end
+      end
+    end
+    if not paired and valid(self.left_win) then
+      self:close_content_window(self.left_win, true)
+      self.left_win = nil
+    end
+    api.nvim_set_current_win(target)
+    api.nvim_win_set_cursor(target, cursor)
+    self:layout()
+    require('tatara.navigation').restore(self, target, buf)
+    if paired then
+      local windows = { self.left_win, self.right_win }
+      D.align_projections(doc.results, self.projection_buffers, windows)
+      require('tatara.conversations').paint(self, doc.results, self.projection_buffers, true)
+      D.sync(self.projection_buffers, windows, target)
+    end
+    self:update_sticky()
+  end
   function Session:project(results, combined, target, focus, wide)
     self.projection_wide = combined or wide or false
     local paired = self.projection_wide and vim.o.columns >= C.get().layout.stacked_below
@@ -624,12 +828,14 @@ return function(Session, scratch, replace, valid)
     self.projection_paired = paired
     for side, doc in pairs(docs) do
       doc.head, doc.merge_base = self:revision().head, self:revision().mergeBase
-      doc.results, doc.combined = results, combined
+      doc.number = self.detail.item.id.number
+      doc.results, doc.combined, doc.wide = results, combined, self.projection_wide
       local buf = self.projection_buffers[side]
-        or scratch('tatara://' .. self.id .. '/projection/' .. side, 'tatara-diff')
+        or scratch('tatara://' .. self.id .. '/projection/' .. side .. '/' .. vim.uv.hrtime(), 'tatara-diff')
       self.projection_buffers[side] = buf
       replace(buf, doc.lines)
       self:common_maps(buf)
+      self:install_comment_maps(buf)
       self:map(buf, 'n', 'comment', function()
         self:comment()
       end)
@@ -637,6 +843,9 @@ return function(Session, scratch, replace, valid)
         self:comment({ visual = true })
       end)
       self:map(buf, 'n', 'open', function()
+        if self:inline_comment_action() then
+          return
+        end
         local location = self:source_at_cursor()
         if location then
           self:open_file(location.path, {
@@ -650,34 +859,10 @@ return function(Session, scratch, replace, valid)
       end)
       for _, action in ipairs({ 'definition', 'references', 'hover' }) do
         self:map(buf, 'n', action, function()
-          local location = self:source_at_cursor()
-          if location then
-            self:open_file(location.path, {
-              path = location.path,
-              side = location.side,
-              line = location.line,
-              column = math.max(0, api.nvim_win_get_cursor(0)[2] - location.offset),
-              native = true,
-              source_action = C.get().keymaps[action],
-            })
-          end
+          self:query_source(action)
         end)
       end
-      if side == 'LEFT' and not valid(self.left_win) then
-        self.left_win = api.nvim_open_win(buf, false, { split = 'left', win = self.right_win })
-      end
-      local win = side == 'LEFT' and self.left_win or self.right_win
-      self.applying_file = true
-      api.nvim_win_set_buf(win, buf)
-      self.applying_file = false
-      vim.wo[win].number = false
-      vim.wo[win].relativenumber = false
-      vim.wo[win].diff = false
-      vim.wo[win].wrap = self.wrap ~= false
-      vim.wo[win].scrollbind = paired
-      vim.wo[win].foldmethod = 'manual'
-      vim.wo[win].foldenable = false
-      vim.wo[win].cursorline = win == api.nvim_get_current_win()
+      self:show_projection_buffer(side, buf, paired)
       D.paint_projection(buf, doc)
       self:paint_projection_notes(buf, doc)
     end
@@ -686,6 +871,7 @@ return function(Session, scratch, replace, valid)
       self.left_win = nil
     end
     self.mode = combined and 'combined' or 'unified'
+    self.last_diff_mode = self.mode
     self.projection_paired = paired
     self.projection_results = results
     self.projection_buf = self.projection_buffers.RIGHT
@@ -753,14 +939,14 @@ return function(Session, scratch, replace, valid)
     self.content_title = self.content_titles.RIGHT or self.content_title
     require('tatara.chrome').refresh(self, true)
   end
-  function Session:combined(preserve_focus, directory)
+  function Session:combined(preserve_focus, directory, offer_limit, target)
     if not self.detail or self.opening then
       return
     end
     if self.form then
       require('tatara.forms').close(self, false)
     end
-    local generation, head = self:cancel_files(), self:revision().head
+    local generation, revision = self:cancel_files(), self:revision()
     local origin = api.nvim_get_current_win()
     local results, index, completed, bytes = {}, 0, 0, 0
     self.preview_directory = directory or '/'
@@ -772,12 +958,25 @@ return function(Session, scratch, replace, valid)
       end
     end
     local function owned()
-      return not self.closed and generation == self.file_generation and head == self:revision().head
+      local current = self:revision()
+      return not self.closed
+        and generation == self.file_generation
+        and revision.head == current.head
+        and revision.mergeBase == current.mergeBase
     end
     local function publish()
-      if owned() and completed == #files and api.nvim_get_current_tabpage() == self.tab then
-        self:project(results, true, nil, not preserve_focus and api.nvim_get_current_win() == origin)
-        self:emit('FileOpened', self:context())
+      if owned() and completed == #files then
+        self:present_file_view(generation, function()
+          if not owned() then
+            return
+          end
+          local focused = api.nvim_get_current_win() == origin
+          self:project(results, true, target, not preserve_focus and focused)
+          self:emit('FileOpened', self:context())
+          if not target and focused and (offer_limit or not preserve_focus) then
+            self:offer_graph_limit(results, generation)
+          end
+        end)
       end
     end
     local enqueue
@@ -884,10 +1083,23 @@ return function(Session, scratch, replace, valid)
     )
   end
   function Session:diff_view()
-    if self.path then
-      local target = self.view_position and self.view_position.head == self:revision().head and self.view_position
+    local path = self.path
+    local revision = self:revision()
+    if path and vim.iter(self:visible_files()):any(function(file)
+      return file.path == path
+    end) then
+      local saved = self.view_position
+      local target = saved
+          and saved.path == path
+          and saved.head == revision.head
+          and saved.merge_base == revision.mergeBase
+          and saved
         or nil
-      self:open_file(self.path, target)
+      if self.last_diff_mode == 'unified' then
+        self:show_file_projection(path, target, true)
+      else
+        self:open_file(path, vim.tbl_extend('force', target or {}, { native = self.last_diff_mode == 'diff' }))
+      end
     else
       self:combined(false, self.preview_directory)
     end
@@ -947,12 +1159,14 @@ return function(Session, scratch, replace, valid)
       C.notify(t('Close the comment editor before refreshing.'), vim.log.levels.WARN)
       return
     end
+    self:cancel_cache_check()
     local old = self:revision()
     local mode, path = self.mode, self.path
     local source = self:source_at_cursor()
     local line = source and (source.line or api.nvim_win_get_cursor(0)[1])
     self:call('refresh', {}, function(detail)
       self.detail = detail
+      self.cache_state = nil
       self.draft = detail.drafts or {}
       self:apply_review_state(detail.reviewState)
       local same_revision = old.head == self:revision().head and old.mergeBase == self:revision().mergeBase
@@ -968,7 +1182,12 @@ return function(Session, scratch, replace, valid)
         if vim.iter(detail.files):any(function(file)
           return file.path == path
         end) then
-          self:open_file(path, same_revision and source and { line = line, side = source.side } or nil)
+          local target = same_revision and source and { line = line, side = source.side } or nil
+          if mode == 'unified' then
+            self:show_file_projection(path, target, true)
+          else
+            self:open_file(path, vim.tbl_extend('force', target or {}, { native = true }))
+          end
         else
           self.path = nil
           self:combined()

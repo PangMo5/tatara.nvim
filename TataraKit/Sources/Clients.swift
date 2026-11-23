@@ -12,6 +12,9 @@ public struct ForgeClient: Sendable {
 
   public init(
     invalidate: @escaping @Sendable (RepositoryID) async throws -> Void = { _ in },
+    cachedPage: @escaping @Sendable (RepositoryID, ItemKind, String, Int, Double) async throws -> ItemPage? =
+      { _, _, _, _, _ in nil },
+    listPreview: @escaping @Sendable (RepositoryID) async throws -> ItemPage? = { _ in nil },
     list: @escaping @Sendable (RepositoryID, ItemKind, Int) async throws -> ItemPage = { _, _, _ in
       throw TataraError(.unavailable)
     },
@@ -19,6 +22,7 @@ public struct ForgeClient: Sendable {
       throw TataraError(.unavailable)
     },
     labels: @escaping @Sendable (RepositoryID) async throws -> [String] = { _ in throw TataraError(.unavailable) },
+    cachedDetail: @escaping @Sendable (ForgeItem, Double) async throws -> ItemDetail? = { _, _ in nil },
     detail: @escaping @Sendable (ForgeItem) async throws -> ItemDetail = { _ in throw TataraError(.unavailable) },
     content: @escaping @Sendable (RepositoryID, String, String) async throws -> Data = { _, _, _ in
       throw TataraError(.unavailable)
@@ -30,9 +34,12 @@ public struct ForgeClient: Sendable {
     mutateComment: @escaping @Sendable (CommentMutation) async throws -> Void = { _ in throw TataraError(.unavailable) },
   ) {
     self.invalidate = invalidate
+    self.cachedPage = cachedPage
+    self.listPreview = listPreview
     self.list = list
     self.search = search
     self.labels = labels
+    self.cachedDetail = cachedDetail
     self.detail = detail
     self.content = content
     self.submit = submit
@@ -43,9 +50,12 @@ public struct ForgeClient: Sendable {
   // MARK: Public
 
   public var invalidate: @Sendable (RepositoryID) async throws -> Void
+  public var cachedPage: @Sendable (RepositoryID, ItemKind, String, Int, Double) async throws -> ItemPage?
+  public var listPreview: @Sendable (RepositoryID) async throws -> ItemPage?
   public var list: @Sendable (RepositoryID, ItemKind, Int) async throws -> ItemPage
   public var search: @Sendable (RepositoryID, ItemKind, String, Int) async throws -> ItemPage
   public var labels: @Sendable (RepositoryID) async throws -> [String]
+  public var cachedDetail: @Sendable (ForgeItem, Double) async throws -> ItemDetail?
   public var detail: @Sendable (ForgeItem) async throws -> ItemDetail
   public var content: @Sendable (RepositoryID, String, String) async throws -> Data
   public var submit: @Sendable (ReviewSubmission) async throws -> Void
@@ -168,18 +178,23 @@ public struct DiffRequest: Equatable, Sendable {
     revision: PullRequestRevision,
     file: ChangedFile,
     revealing: SourceLocation? = nil,
+    graphLimit: UInt64 = DiffRequest.defaultGraphLimit,
   ) {
     self.repository = repository
     self.revision = revision
     self.file = file
     self.revealing = revealing
+    self.graphLimit = graphLimit
   }
 
   // MARK: Public
+
+  public static let defaultGraphLimit: UInt64 = 10_000_000
 
   public var repository: RepositoryID
   public var revision: PullRequestRevision
   public var file: ChangedFile
   public var revealing: SourceLocation?
+  public var graphLimit: UInt64
 
 }

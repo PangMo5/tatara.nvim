@@ -8,6 +8,11 @@
   "engines": {
     "nvim": ">=0.13.0-dev"
   },
+  "dependencies": [
+    {
+      "src": "https://github.com/OXY2DEV/markview.nvim"
+    }
+  ],
   "scripts": {
     "install": "build.lua",
     "update": "build.lua"

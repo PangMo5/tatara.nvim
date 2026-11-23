@@ -104,7 +104,7 @@ local function make(frame)
   return rows
 end
 function M.refresh(s)
-  if s.closed then
+  if s.closed or s.detail or s.mode == 'list' then
     return M.close(s)
   end
   local busy = s.rpc and next(s.rpc.pending) ~= nil
@@ -132,6 +132,7 @@ end
 function M.draw(s)
   if
     s.detail
+    or s.mode == 'list'
     or not s.right_win
     or not api.nvim_win_is_valid(s.right_win)
     or api.nvim_get_current_tabpage() ~= s.tab

@@ -5,7 +5,21 @@ local C = require('tatara.config')
 local t = C.text
 return function(Session)
   function Session:filters()
-    self:call('filters', { kind = self.list_kind or 'pullRequest' }, function(data)
+    if not self.repository or self.opening or (self.form and self.form.kind == 'filters') then
+      return
+    end
+    local kind = self.list_kind or 'pullRequest'
+    local generation, mode, detail = self.list_generation, self.mode, self.detail
+    self:cancel(self.filter_request)
+    self.filter_request = self:call('filters', { kind = kind }, function(data)
+      self.filter_request = nil
+      if self.opening or generation ~= self.list_generation or mode ~= self.mode or detail ~= self.detail then
+        return
+      end
+      if mode == 'list' then
+        self:cancel(self.list_request)
+        self:cancel_list_check()
+      end
       local form
       form = require('tatara.forms').open(
         self,
@@ -14,9 +28,8 @@ return function(Session)
         self.forge_query or '',
         'query',
         function(query)
-          self.forge_query = query:match('^%s*(.-)%s*$')
-          require('tatara.forms').close(self, false)
-          self:list()
+          require('tatara.forms').close(self, mode == 'list')
+          self:list({ kind = kind, query = query:match('^%s*(.-)%s*$') })
         end
       )
       form.data = data
@@ -67,6 +80,9 @@ return function(Session)
             .. t(name == 'presets' and 'Apply' or 'Labels')
             .. (name == 'presets' and ('  d · ' .. t('Delete preset')) or '')
           require('tatara.chrome').panel(self, win, t(name == 'presets' and 'Presets' or 'Labels'), hints)
+          vim.keymap.set('n', '<Esc>', function()
+            require('tatara.forms').close(self, true)
+          end, { buffer = buf, desc = 'Tatara: close filters' })
           vim.keymap.set('n', '<CR>', function()
             local item = items[api.nvim_win_get_cursor(0)[1]]
             if not item then
@@ -86,7 +102,7 @@ return function(Session)
                 return
               end
               self:call('filter.delete', { id = item.id }, function()
-                self:call('filters', { kind = self.list_kind or 'pullRequest' }, function(value)
+                self:call('filters', { kind = kind }, function(value)
                   form.data = value
                   render()
                 end, false)
@@ -103,7 +119,7 @@ return function(Session)
         title = t('GitHub search query'),
         hints = ':write · ' .. t('Apply') .. '   <LocalLeader>s · ' .. t('Save preset') .. '   <C-w> · ' .. t(
           'Move'
-        ) .. '   Esc · ' .. t('Back'),
+        ) .. '   Esc/q · ' .. t('Back'),
       }
       vim.keymap.set('n', '<LocalLeader>s', function()
         vim.ui.input({
@@ -116,7 +132,7 @@ return function(Session)
           local id = form.selected and not form.selected.id:match('^builtin:') and form.selected.id
             or self.id .. ':' .. vim.uv.hrtime()
           self:call('filter.save', { preset = { id = id, name = name, query = query() } }, function()
-            self:call('filters', { kind = self.list_kind or 'pullRequest' }, function(value)
+            self:call('filters', { kind = kind }, function(value)
               if self.form == form then
                 form.data = value
                 render()

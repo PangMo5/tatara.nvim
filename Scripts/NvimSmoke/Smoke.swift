@@ -80,6 +80,7 @@ struct Smoke {
     try t.wait("Sources/Selection.swift · RIGHT")
     t.key("\u{0f}")
     try t.wait("Sources/ReviewQueue.swift · RIGHT")
+    let commentOrigin = t.cursorCell
     t.key("c")
     try t.wait("Write your review")
     t.key("A comment from the native Neovim PTY.\u{1b}:write\r")
@@ -93,7 +94,7 @@ struct Smoke {
     try t.screenshot("write-preview")
     t.key("q\u{1b}")
     try t.wait(" · RIGHT")
-    try t.waitUntil("source restored") { t.cursorCell.x == origin.x && t.cursorCell.y == origin.y }
+    try t.waitUntil("source restored") { t.cursorCell.x == commentOrigin.x && t.cursorCell.y == commentOrigin.y }
     t.resize(columns: 80, rows: 32)
     let geometry = Process()
     let output = Pipe()

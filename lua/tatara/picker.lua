@@ -5,13 +5,23 @@ local C = require('tatara.config')
 local M = {}
 local api = vim.api
 local ns = api.nvim_create_namespace('tatara.picker.matches')
+function M.split_target(picker, origin)
+  local state = picker.get_picker_state()
+  local target = state and state.windows.target
+  if target and target ~= origin and api.nvim_win_is_valid(target) then
+    return target
+  end
+end
 function M.content(session, mode)
   local pick = rawget(_G, 'MiniPick')
   if not pick then
     return false
   end
   local pending, preview, chosen, epoch = nil, nil, nil, 0
-  local owner, number = session:revision().head, session.detail.item.id.number
+  local completed, location_list
+  local origin = api.nvim_get_current_win()
+  local destination
+  local owner, base, number = session:revision().head, session:revision().mergeBase, session.detail.item.id.number
   mode = mode or 'plain'
   local function name()
     return C.text('Search file contents')
@@ -22,12 +32,14 @@ function M.content(session, mode)
     return not session.closed
       and epoch == version
       and owner == session:revision().head
+      and base == session:revision().mergeBase
       and number == session.detail.item.id.number
       and pick.get_picker_opts() ~= nil
   end
   local source = { name = name(), items = { { text = '' } } }
   source.match = function()
     epoch = epoch + 1
+    completed = nil
     local version = epoch
     session:cancel(pending)
     pending = session:call(
@@ -40,6 +52,7 @@ function M.content(session, mode)
         items = vim.tbl_filter(function(item)
           return session:file_visible(item.location.path)
         end, items)
+        completed = { items = items, title = name() .. ' · ' .. table.concat(pick.get_picker_query() or {}) }
         for _, item in ipairs(items) do
           item.text = item.location.path
             .. ':'
@@ -107,80 +120,112 @@ function M.content(session, mode)
   source.choose = function(item)
     if item.location then
       chosen = item
+      destination = M.split_target(pick, origin)
     end
   end
-  pick.start({
-    source = source,
-    mappings = {
-      tatara_mode = {
-        char = '<M-m>',
-        func = function()
-          mode = ({ plain = 'regex', regex = 'fuzzy', fuzzy = 'plain' })[mode]
-          pick.set_picker_opts({ source = { name = name() } })
-          source.match()
-        end,
-      },
+  local mappings = {
+    tatara_mode = {
+      char = '<M-m>',
+      func = function()
+        mode = ({ plain = 'regex', regex = 'fuzzy', fuzzy = 'plain' })[mode]
+        pick.set_picker_opts({ source = { name = name() } })
+        source.match()
+      end,
     },
-  })
+  }
+  if C.get().keymaps.search_results then
+    mappings.tatara_results = {
+      char = C.get().keymaps.search_results,
+      func = function()
+        location_list = completed
+        return location_list ~= nil
+      end,
+    }
+  end
+  pick.start({ source = source, mappings = mappings })
   epoch = epoch + 1
   session:cancel(pending)
   session:cancel(preview)
-  if chosen and not session.closed and owner == session:revision().head and number == session.detail.item.id.number then
+  if
+    (chosen or location_list)
+    and not session.closed
+    and owner == session:revision().head
+    and base == session:revision().mergeBase
+    and number == session.detail.item.id.number
+    and api.nvim_get_current_win() == (destination or origin)
+  then
+    if location_list then
+      require('tatara.search_results').open(session, location_list.items, location_list.title)
+      return true
+    end
     session:open_file(chosen.location.path, {
       side = chosen.location.side,
       line = chosen.location.line,
       column = chosen.column,
       encoding = 'utf-16',
       ranges = chosen.ranges,
+      destination = destination,
     })
   end
   return true
 end
-function M.pulls(session, items)
+function M.pulls(session, items, cached, accept)
   local pick = rawget(_G, 'MiniPick')
+  local title = C.text('Select a pull request') .. (cached and (' · ' .. C.text('Cached list')) or '')
+  local version, origin, origin_buf = session.list_generation, api.nvim_get_current_win(), api.nvim_get_current_buf()
+  local function choose(item)
+    if
+      item
+      and not session.closed
+      and version == session.list_generation
+      and api.nvim_get_current_win() == origin
+      and api.nvim_get_current_buf() == origin_buf
+    then
+      accept(item)
+    end
+  end
+  local function label(item)
+    return '#' .. item.id.number .. ' ' .. item.title .. ' @' .. item.author
+  end
+  if #items == 0 then
+    C.notify(C.text('No matches.'))
+    return
+  end
   if not pick or C.get().select then
-    session:list({ quick = false })
+    session:select(items, { prompt = title, kind = 'tatara.pull_requests', format_item = label }, choose)
     return
   end
   local values = {}
   for _, item in ipairs(items) do
-    values[#values + 1] = { text = '#' .. item.id.number .. ' ' .. item.title .. ' @' .. item.author, item = item }
+    values[#values + 1] = { text = label(item), item = item }
   end
-  local chosen, pending, version = nil, nil, session.list_generation
+  local chosen
   pick.start({
+    mappings = { choose_in_split = '', choose_in_vsplit = '', choose_in_tabpage = '' },
     source = {
-      name = C.text('Select a pull request'),
+      name = title,
       items = values,
       preview = function(buf, value)
-        session:cancel(pending)
-        pending = session:call('inspect', { number = value.item.id.number, kind = value.item.kind }, function(detail)
-          if session.closed or version ~= session.list_generation or not api.nvim_buf_is_valid(buf) then
-            return
-          end
-          local lines = session:summary_lines(detail.item, detail)
-          vim.list_extend(lines, { '', detail.item.body or '' })
-          api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(table.concat(lines, '\n'), '\n', { plain = true }))
-          local state = pick.get_picker_state()
-          if state then
-            require('tatara.prose').render(buf, state.windows.main)
-          end
-        end, false)
+        api.nvim_buf_set_lines(buf, 0, -1, false, session:selection_lines(value.item))
+        local state = pick.get_picker_state()
+        if state then
+          require('tatara.prose').render(buf, state.windows.main)
+        end
       end,
       choose = function(value)
         chosen = value.item
       end,
     },
   })
-  session:cancel(pending)
-  if chosen and not session.closed and version == session.list_generation then
-    session:open_item(chosen.id.number, chosen.kind)
-  end
+  choose(chosen)
 end
 function M.files(session)
-  local owner_head, owner_number = session:revision().head, session.detail.item.id.number
+  local owner_head, owner_base, owner_number =
+    session:revision().head, session:revision().mergeBase, session.detail.item.id.number
   local function owned()
     return not session.closed
       and owner_head == session:revision().head
+      and owner_base == session:revision().mergeBase
       and owner_number == session.detail.item.id.number
   end
   local paths, indices = {}, {}
@@ -214,16 +259,11 @@ function M.files(session)
   local pick = not C.get().select and rawget(_G, 'MiniPick')
   if pick then
     local generation, pending, preview, hits = 0, nil, nil, {}
-    local chosen
-    local head, number = session:revision().head, session.detail.item.id.number
+    local origin = api.nvim_get_current_win()
+    local chosen, destination
     local function active(epoch)
       local opts = pick.get_picker_opts()
-      return opts
-        and opts.source.name == C.text('Find files')
-        and epoch == generation
-        and not session.closed
-        and session:revision().head == head
-        and session.detail.item.id.number == number
+      return opts and opts.source.name == C.text('Find files') and epoch == generation and owned()
     end
     pick.start({
       source = {
@@ -275,19 +315,15 @@ function M.files(session)
         end,
         choose = function(path)
           chosen = path
+          destination = M.split_target(pick, origin)
         end,
       },
     })
     generation = generation + 1
     session:cancel(pending)
     session:cancel(preview)
-    if
-      chosen
-      and not session.closed
-      and session:revision().head == head
-      and session.detail.item.id.number == number
-    then
-      session:open_file(chosen)
+    if chosen and owned() and api.nvim_get_current_win() == (destination or origin) then
+      session:open_file(chosen, destination and { destination = destination } or nil)
     end
     return
   end

@@ -2,10 +2,58 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import Foundation
+import Synchronization
 import TataraCore
+import TataraKit
+import TataraSystem
 import Testing
 
 struct StructuralDiffTests {
+  @Test
+  func `graph limits select separate cached comparisons without automatic escalation`() async throws {
+    let limits = Mutex<[String]>([])
+    let runner = CommandRunner { executable, args, _ in
+      #expect(executable == "difft")
+      if args == ["--version"] {
+        return .init(output: Data("difft fixture".utf8))
+      }
+      let index = try #require(args.firstIndex(of: "--graph-limit"))
+      let limit = args[index + 1]
+      limits.withLock { $0.append(limit) }
+      let language = limit == String(UInt64.max) ? "Swift" : "Text (exceeded DFT_GRAPH_LIMIT)"
+      let result = """
+        {"status":"changed","language":"\(language)","aligned_lines":[[0,0]],"chunks":[[{
+          "rhs":{"line_number":0,"changes":[{"start":0,"end":4,"content":"UUID","highlight":"type"}]}
+        }]]}
+        """
+      return .init(output: Data(result.utf8))
+    }
+    let old = String(repeating: "a", count: 40)
+    let new = String(repeating: "b", count: 40)
+    let forge = ForgeClient(content: { _, revision, _ in
+      Data((revision == old ? "Result\n" : "UUID, Result\n").utf8)
+    })
+    let engine = Difftastic(forge: forge, runner: runner)
+    var request = try DiffRequest(
+      repository: RepositoryID("owner/repo"),
+      revision: PullRequestRevision(mergeBase: old, head: new),
+      file: ChangedFile(path: "Example.swift"),
+    )
+    let defaultDiff = try await engine.render(request)
+    #expect(defaultDiff.language == "Text (exceeded DFT_GRAPH_LIMIT)")
+    #expect(limits.withLock { $0 } == ["10000000"])
+    request.graphLimit = 12_000_000
+    let configuredDiff = try await engine.render(request)
+    #expect(configuredDiff.cacheIdentity != defaultDiff.cacheIdentity)
+    request.graphLimit = .max
+    let maximumDiff = try await engine.render(request)
+    #expect(maximumDiff.language == "Swift")
+    #expect(maximumDiff.rows.first?.right?.spans.filter { $0.role == .added }.map(\.text) == ["UUID"])
+    request.graphLimit = DiffRequest.defaultGraphLimit
+    #expect(try await engine.render(request) == defaultDiff)
+    #expect(limits.withLock { $0 } == ["10000000", "12000000", String(UInt64.max)])
+  }
+
   @Test(arguments: ["created", "changed", "deleted"])
   func `binary results never acquire source anchors`(status: String) throws {
     let data = try JSONSerialization.data(withJSONObject: ["language": "Binary", "status": status])
@@ -13,6 +61,35 @@ struct StructuralDiffTests {
     #expect(value.status == "binary")
     #expect(value.rows.isEmpty)
     #expect(try value.firstChange() == nil)
+  }
+
+  @Test
+  func `overlapping chunks repeat a changed token without duplicating its span`() throws {
+    let text = "// 이전"
+    let token: [String: Any] = ["start": 0, "end": text.utf8.count, "content": text, "highlight": "comment"]
+    let row = ["lhs": ["line_number": 0, "changes": [token]]]
+    let duplicate = try JSONSerialization.data(withJSONObject: [
+      "language": "Swift",
+      "status": "changed",
+      "aligned_lines": [[0, 0]],
+      "chunks": [[row], [row]],
+    ] as [String: Any])
+    let diff = try ReviewDiff.decode(duplicate, before: text, after: "// 다음", path: "File.swift")
+    let spans = try #require(diff.rows.first?.left?.spans)
+    #expect(spans.map(\.text) == [text])
+    #expect(spans.map(\.role) == [.removed])
+
+    let overlap: [String: Any] = ["start": 1, "end": 2, "content": "/", "highlight": "comment"]
+    let conflictingRow = ["lhs": ["line_number": 0, "changes": [overlap]]]
+    let conflict = try JSONSerialization.data(withJSONObject: [
+      "language": "Swift",
+      "status": "changed",
+      "aligned_lines": [[0, 0]],
+      "chunks": [[row], [conflictingRow]],
+    ] as [String: Any])
+    #expect(throws: TataraError.self) {
+      try ReviewDiff.decode(conflict, before: text, after: "// 다음", path: "File.swift")
+    }
   }
 
   @Test

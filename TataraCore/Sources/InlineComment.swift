@@ -141,9 +141,13 @@ public struct ReviewAnchorIndex: Equatable, Sendable {
 
   // MARK: Public
 
+  public func ranges(on side: InlineComment.Side) -> [ClosedRange<Int>] {
+    side == .left ? left : right
+  }
+
   public func contains(range: ClosedRange<Int>, side: InlineComment.Side) -> Bool {
     guard range.lowerBound > 0 else { return false }
-    let hunks = side == .left ? left : right
+    let hunks = ranges(on: side)
     var lower = 0
     var upper = hunks.count
     while lower < upper {

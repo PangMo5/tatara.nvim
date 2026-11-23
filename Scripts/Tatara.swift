@@ -546,7 +546,7 @@ do {
 
   case "format":
     try run("swiftformat", sourcePaths + ["--cache", "ignore"])
-    try run("stylua", ["build.lua", "lua", "plugin", "tests/nvim"])
+    try run("stylua", ["build.lua", "lazy.lua", "lua", "plugin", "tests/nvim"])
 
   case "build": try localizations(check: true)
     try build(args.first ?? "release", architecture: environment["ARCH"])
@@ -564,7 +564,7 @@ do {
 
   case "lint":
     try run("swiftformat", sourcePaths + ["--lint", "--cache", "ignore"])
-    try run("stylua", ["--check", "build.lua", "lua", "plugin", "tests/nvim"])
+    try run("stylua", ["--check", "build.lua", "lazy.lua", "lua", "plugin", "tests/nvim"])
     try run("swift", ["Scripts/FFF.swift", "--check"])
     try localizations(check: true)
     try notices(check: true)
@@ -583,15 +583,26 @@ do {
     )
 
   case "nvim-test":
-    try run("nvim", ["--headless", "--clean", "--cmd", "set rtp^=" + root.path, "-l", "tests/nvim/startup.lua"])
-    try run("nvim", ["--headless", "--clean", "--cmd", "set rtp^=" + root.path, "-l", "tests/nvim/integration.lua"])
-    try run("nvim", ["--headless", "--clean", "--cmd", "set rtp^=" + root.path, "-l", "tests/nvim/workbench.lua"])
-    try run("nvim", ["--headless", "--clean", "--cmd", "set rtp^=" + root.path, "-l", "tests/nvim/projection.lua"])
-    try run("nvim", ["--headless", "--clean", "--cmd", "set rtp^=" + root.path, "-l", "tests/nvim/progress.lua"])
-    try run("nvim", ["--headless", "--clean", "--cmd", "set rtp^=" + root.path, "-l", "tests/nvim/session_restore.lua"])
-    try run("nvim", ["--headless", "--clean", "--cmd", "set rtp^=" + root.path, "-l", "tests/nvim/sidebar.lua"])
-    try run("nvim", ["--headless", "--clean", "--cmd", "set rtp^=" + root.path, "-l", "tests/nvim/review_workflow.lua"])
-    try run("nvim", ["--headless", "--clean", "--cmd", "set rtp^=" + root.path, "-l", "tests/nvim/local_review.lua"])
+    environment["TATARA_SOURCE_ROOT"] = root.path
+    let setup = """
+      lua vim.opt.rtp:prepend(vim.env.TATARA_SOURCE_ROOT); \
+      if vim.env.TATARA_TEST_MARKVIEW_RTP then vim.opt.rtp:append(vim.env.TATARA_TEST_MARKVIEW_RTP) end
+      """
+    for test in [
+      "startup",
+      "integration",
+      "graph_limit",
+      "workbench",
+      "projection",
+      "progress",
+      "session_restore",
+      "sidebar",
+      "local_review",
+      "review_workflow",
+      "navigation",
+    ] {
+      try run("nvim", ["--headless", "--clean", "--cmd", setup, "-l", "tests/nvim/\(test).lua"])
+    }
 
   case "version": print(try version())
 

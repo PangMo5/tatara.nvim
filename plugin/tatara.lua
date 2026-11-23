@@ -23,8 +23,12 @@ end, {
       return vim.startswith('--no-worktree', arglead) and { '--no-worktree' } or {}
     end
     return {
+      '--repo',
+      '--host',
+      '--number',
       'local',
       'list',
+      'resume',
       'issues',
       'close',
       'files',

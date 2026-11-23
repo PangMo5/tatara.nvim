@@ -54,7 +54,7 @@ public actor Difftastic {
       request.file.path,
       request.file.previousPath ?? "",
       request.file.status,
-      "json:context-3:strip-cr-off:full-alignment-v1",
+      "json:context-3:strip-cr-off:full-alignment-v1:graph-\(request.graphLimit)",
       request.revealing.map { "reveal:\($0.side.rawValue):\($0.line)" } ?? "",
       engineVersion ?? "",
     ]), as: UTF8.self)
@@ -89,6 +89,7 @@ public actor Difftastic {
   private let forge: ForgeClient
   private let runner: CommandRunner
   private let cache: CacheClient
+  private var elevatedDiffTail: Task<Void, Never>?
   private var engineVersion: String?
   private let versions = SharedRead<String, String>()
   private let pending = SharedRead<String, ReviewDiff>()
@@ -112,7 +113,7 @@ public actor Difftastic {
     key: String,
     before: Data,
     after: Data,
-    runner: CommandRunner,
+    run: @Sendable ([String]) async throws -> CommandResult,
   ) async throws -> (ReviewDiff, Data) {
     try Task.checkCancellation()
     let file = request.file
@@ -132,17 +133,20 @@ public actor Difftastic {
       try before.write(to: oldURL)
       try Task.checkCancellation()
       try after.write(to: newURL)
-      let output = try await runner.checked("difft", [
+      let args = [
         "--display",
         "json",
         "--strip-cr",
         "off",
         "--context",
         "3",
+        "--graph-limit",
+        String(request.graphLimit),
         "--",
         oldURL.path,
         newURL.path,
-      ])
+      ]
+      let output = try await run(args)
       let parsed = try ReviewDiff.decode(
         output.output,
         before: beforeText,
@@ -177,6 +181,24 @@ public actor Difftastic {
     return (document, data)
   }
 
+  private func runElevatedDiff(_ arguments: [String]) async throws -> CommandResult {
+    // Larger graphs hold more memory, so only one elevated attempt runs per backend.
+    let previous = elevatedDiffTail
+    let task = Task { [runner] in
+      await previous?.value
+      try Task.checkCancellation()
+      return try await runner.checked("difft", arguments)
+    }
+    elevatedDiffTail = Task {
+      _ = await task.result
+    }
+    return try await withTaskCancellationHandler {
+      try await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+
   private func produce(_ request: DiffRequest, key: String) async throws -> ReviewDiff {
     try Task.checkCancellation()
     // Another consumer may have populated memory while this request joined the flight.
@@ -200,7 +222,12 @@ public actor Difftastic {
     async let new = file.status == "removed" ? Data() : content(request.repository, request.revision.head, file.path)
     let (before, after) = try await (old, new)
     try Task.checkCancellation()
-    let (document, data) = try await Self.prepare(request, key: key, before: before, after: after, runner: runner)
+    let (document, data) = try await Self.prepare(request, key: key, before: before, after: after) { [runner] arguments in
+      if request.graphLimit > DiffRequest.defaultGraphLimit {
+        return try await self.runElevatedDiff(arguments)
+      }
+      return try await runner.checked("difft", arguments)
+    }
     try Task.checkCancellation()
     retain(document, for: key, bytes: data.count)
     try await cache.write("diff-v7", key, data)

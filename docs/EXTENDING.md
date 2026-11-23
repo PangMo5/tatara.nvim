@@ -9,7 +9,15 @@ require('tatara').setup({
   reduce_motion = false,
   progress = { native = false }, -- opt into native Progress messages/cancellation
   initial_view = 'diff', -- or 'overview'
-  diff = { engine = 'difftastic' }, -- explicitly opt into 'native' if preferred
+  diff = { engine = 'difftastic', graph_limit = 10000000 },
+  worktrees = {
+    enabled = true,
+    prune_on_start = true,
+    idle_seconds = 86400,
+    max_count = 8,
+    min_free_bytes = 10 * 1024 ^ 3,
+    remove_ignored = false,
+  },
   keymaps = { comment = 'c', review = 'R', close = 'q', files = 'gF',
     find_files = '/', grep = 'g/', comments = 'gc', combined = 'gC',
     drafts = 'gP', reviewed = '<Space>', pick = '<C-p>',
@@ -27,11 +35,19 @@ require('tatara').setup({
 })
 ```
 
+Difftastic uses a graph limit of 10 million by default. Set `diff.graph_limit` to a positive safe integer or `'max'`. If an opened file reaches the limit, Tatara offers to retry just that comparison with the maximum. Use `diff.engine = 'native'` to choose Neovim's line diff.
+
+Tatara manages detached source worktrees for each account and local Git repository. It checks for expired worktrees in the background on startup and before creating a checkout. At the count limit or below the free-space threshold, it reclaims eligible worktrees in oldest-use order. Set `enabled = false` to keep them, `prune_on_start = false` to check only when creating a checkout, or `min_free_bytes = 0` to disable disk-pressure cleanup. The count limit remains in effect with cleanup disabled. `max_count` accepts 2–128, and `idle_seconds = 0` makes an unused checkout immediately eligible at the next collection.
+
+Open native buffers and attached language servers retain a worktree lease after a review closes. Cleanup also checks for open paths from other local processes. Pin a checkout with `git worktree lock <checkout>` before using it independently, then use `git worktree unlock <checkout>` to make it eligible again. Cleanup preserves tracked changes, untracked files and Git pins. `remove_ignored = true` also allows ignored files, such as generated build outputs, to be removed with an otherwise clean checkout. Existing worktrees enter automatic management after Tatara reopens and verifies them. PR metadata, diffs and saved reviews have separate storage.
+
 Use `false` for an action's key to disable it. Mappings are installed only in owned review buffers and never overwrite existing buffer-local user mappings. `gd`, `gr`, `K`, window movement, search and diagnostics remain editor configuration.
 
 Pane navigation defaults to native `Ctrl-w` commands. `Tab` is left free for native `Ctrl-i` jumplist movement in terminals that encode them identically; optional `next_pane` and `previous_pane` mappings default to `false`.
 
-From Files or the PR summary, `Ctrl-f`/`Ctrl-b` page the content pane and `Ctrl-d`/`Ctrl-u` move half a page while retaining sidebar focus. These buffer-local mappings are configurable as `page_down`, `page_up`, `half_page_down`, and `half_page_up`; source buffers retain their native page commands.
+From Files, `Ctrl-f`/`Ctrl-b` apply the content pane's native half-page motion while retaining Files focus and selection. In Files, `Ctrl-d`/`Ctrl-u` follow the editor's normal mappings in the file tree. In the PR summary and PR list, `Ctrl-f`/`Ctrl-b` page the content pane and `Ctrl-d`/`Ctrl-u` apply half-page motions there. Configure these buffer-local mappings with `page_down`, `page_up`, `half_page_down` and `half_page_up`. Source buffers keep the editor's normal scrolling mappings.
+
+Native window movement between the two structural diff panes carries the cursor to its paired source line when Difftastic supplies one. This works for both combined projections and ordinary source buffers.
 
 Public Lua functions: `setup(opts)`, `start({cwd, repository, host, number, demo})`, `open(opts)`, `close()`, `get_context()`, `open_file(path, {line, column, side})`, `comment(opts)`, `review()`, `refresh()`, `find_files()`, `grep()`, `comments()` and `list()`. `start()` schedules opening after `VimEnter` callbacks; use it in startup commands so native session restoration completes first. `open()` immediately creates the review tab and returns its ID. Columns supplied to `open_file` are Neovim byte columns. Never mutate returned context snapshots to control internal state.
 
@@ -49,6 +65,12 @@ Preparation receives canonical `workspace` / `base_workspace` paths, the origina
 
 Native LSP navigation to unchanged tracked files retains read-only source protection and does not create review anchors. SDK or other external locations remain normal editor navigation. The original buffer options are restored when the review closes.
 
+In a projection, `K`, `gd` and `gr` query existing Neovim language servers through the immutable file buffer. Hover appears over the diff. A definition or selected reference uses its projected row when that location is displayed, or opens the source at its exact location. Returning from Overview restores the selected file's previous presentation.
+
+With MiniPick, explicit split or tab acceptance opens a selected source location (from definitions, references, file search or content search) in the window chosen by the picker. The review stays in its own panes.
+
+Call `require('tatara').references()` from a native reference mapping to opt in for Tatara-owned source buffers too. It returns false outside a review source position, so the mapping can then run its normal action.
+
 User events: `TataraReady`, `TataraWorkspaceReady`, `TataraFileOpened`, `TataraDraftChanged`, `TataraReviewSubmitted`, `TataraRefreshed`, `TataraProgress`, `TataraClosed`. Events use `nvim_exec_autocmds` with `data`; callbacks may observe context without patching implementation internals.
 
 ```lua
@@ -62,6 +84,17 @@ vim.api.nvim_create_autocmd('User', {
 ```
 
 Small choices such as reactions honor `vim.ui.select`. Configured MiniPick supplies live FFF/content search and quick PR selection, with immutable previews; Alt-m changes content-search mode. Standard-provider alternatives use the detailed selector or a native location list. Review completion and filters are coherent workspaces rather than selector cascades. Editing buffers remain native; `:write` is the primary action and domain shortcuts are buffer-local/configurable.
+
+With no command arguments, `:Tatara` focuses the current checkout's existing review or offers to resume the last PR through `vim.ui.select`. `:Tatara resume` accepts the most recent visit directly. The last 20 reviewed PRs are scoped to the forge account and repository. Tatara compares the saved head and merge base before restoring the content view, side, cursor and scroll. Earlier drafts remain readable from `:Tatara saved_reviews` when a PR revision changes.
+
+Press `<C-q>` in MiniPick content search to retain matches in the review's window-local location list. Set `keymaps.search_results` to change or disable this action. Use Enter, `:lnext`, `:lprev` and `:lolder` for exact matches and search history. `q` or Escape closes the results window. Native jumplist commands return from review navigation to the originating position, including its viewport when returning across buffers.
+
+Set `chrome = { statusline = false, tabline = false }` to let your configuration render those surfaces. The flags are independent. `require('tatara').statusline(win)` returns a compact PR, reviewed-file and draft summary for a Tatara-owned window, or an empty string elsewhere. Without a window argument it works as a native statusline expression or a component in your statusline provider. `get_context().review_progress` exposes `reviewed`, `total` and `drafts` counts for custom formatting.
+
+```lua
+require('tatara').setup({ chrome = { statusline = false } })
+vim.opt.statusline:append([[ %{v:lua.require'tatara'.statusline()}]])
+```
 
 Insert-mode completion keys are left intact, including `<C-s>` when configured by a completion provider. Use `:write` for saving/previewing; the optional `<C-s>` convenience mapping exists only in Normal mode.
 

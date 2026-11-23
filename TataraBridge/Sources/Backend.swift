@@ -52,7 +52,12 @@ public actor Backend {
     switch method {
     case "initialize":
       guard repository == nil else { throw TataraError(.configuration, detail: "This backend is already initialized.") }
+      worktreePolicy = try (params["worktrees"]?.decode(AnalysisWorktreePolicy.self) ?? .init()).validated()
       demo = params["demo"]?.boolean == true
+      let target = try params["pullRequestURL"]?.string.map { try PullRequestTarget(url: $0) }
+      if target != nil, demo || params["localBase"] != nil || params["repository"] != nil || params["host"] != nil {
+        throw TataraError(.configuration, detail: "A pull request URL cannot be combined with another review target.")
+      }
       let adapter = GitHubAdapter()
       let repo: RepositoryID
       let client: ForgeClient
@@ -87,15 +92,22 @@ public actor Backend {
         cache = .disabled
         account = "demo"
       } else {
-        if let slug = params["repository"]?.string {
+        if let target {
+          repo = target.repository
+        } else if let slug = params["repository"]?.string {
           repo = try RepositoryID(slug, host: params["host"]?.string ?? "github.com")
         } else {
           repo = try await adapter.detectRepository(host: params["host"]?.string)
         }
-        account = try await adapter.accountIdentifier(host: repo.host)
-        cache = try await PersistentCache.bootstrapDatabase().client.scoped(to: "github:\(repo.host):\(account)")
-        let local = try await LocalGitReader.discover(repository: repo)
-        client = GitHubAdapter(cache: cache, localGit: local).client
+        if target == nil, params["resolveCurrentPullRequest"]?.boolean == true {
+          initialPullRequest = Task { try await adapter.currentPullRequest(repo) }
+        }
+        async let activeAccount = adapter.accountIdentifier(host: repo.host)
+        async let database = PersistentCache.bootstrapDatabase()
+        async let local = LocalGitReader.discover(repository: repo)
+        account = try await activeAccount
+        cache = try await database.client.scoped(to: "github:\(repo.host):\(account)")
+        client = try await GitHubAdapter(cache: cache, localGit: local).client
         source = params["source"]?.string ?? FileManager.default.currentDirectoryPath
       }
       if reviewStore == nil {
@@ -105,21 +117,115 @@ public actor Backend {
       localComparison = local
       forge = client
       diff = Difftastic(forge: client, cache: cache).client
-      return try .encode([
-        "protocol": "1",
-        "repository": localComparison?.item.title ?? repo.description,
-        "version": TataraVersion.current,
-      ])
+      if !demo, worktreePolicy.enabled, worktreePolicy.pruneOnStart, let source {
+        let policy = worktreePolicy
+        let scope = scope(repo)
+        worktreeCleanup = Task { @concurrent in
+          do {
+            try await AnalysisWorkspace.pruneCache(source: source, repository: repo, scope: scope, policy: policy)
+          } catch is CancellationError {
+          } catch {
+            let message = TerminalText.sanitize("Analysis worktree cleanup: \(error)\n")
+            FileHandle.standardError.write(Data(message.utf8))
+          }
+        }
+      }
+      var response: [String: RPCValue] = [
+        "protocol": .string("1"),
+        "repository": .string(localComparison?.item.title ?? repo.description),
+        "version": .string(TataraVersion.current),
+        "reviewHistory": .string(localComparison == nil ? "1" : "0"),
+      ]
+      response["targetNumber"] = target.map { .number(Double($0.number)) }
+      return .object(response)
 
-    case "pulls":
+    case "review.history":
+      let (repo, _) = try connection()
+      let store = try savedReviews()
+      let visits = try await store.recent(account: account, repository: repo)
+      let saved = try await store.list(account: account, repository: repo)
+      return try .array(visits.map { visit in
+        .object([
+          "visit": try .encode(visit),
+          "drafts": .number(Double(saved.first { $0.identity == visit.identity }?.drafts ?? 0)),
+        ])
+      })
+
+    case "review.current":
       let (repo, client) = try connection()
+      guard localComparison == nil else { throw TataraError(.configuration) }
+      if demo {
+        return try await .encode(client.list(repo, .pullRequest, 1).items.first)
+      }
+      do {
+        if let initialPullRequest {
+          return try await .encode(initialPullRequest.value)
+        }
+        return try await .encode(GitHubAdapter().currentPullRequest(repo))
+      } catch let error as TataraError where error.code == .noCurrentPullRequest {
+        return .null
+      }
+
+    case "review.visit":
+      _ = try connection()
+      guard
+        let number = params["number"]?.integer,
+        let snapshot = visitedItems.first(where: {
+          $0.identity.number == number && params["head"]?.string == $0.identity.head
+            && params["mergeBase"]?.string == $0.identity.mergeBase
+        }),
+        case .number(let timestamp)? = params["visitedAt"],
+        timestamp.isFinite,
+        let position = try params["position"]?.decode(ReviewVisit.Position.self)
+      else { throw TataraError(.invalidResponse) }
+      try await savedReviews().record(.init(
+        identity: snapshot.identity,
+        title: snapshot.title,
+        position: position,
+        visitedAt: timestamp,
+      ))
+      return .bool(true)
+
+    case "pulls",
+         "pulls.check":
+      let repo: RepositoryID
+      let client: ForgeClient
+      if localComparison != nil {
+        // An explicit PR lookup can use the checkout's forge without changing
+        // the local review identity or enabling remote writes for this session.
+        let adapter = GitHubAdapter()
+        repo = try await adapter.detectRepository()
+        client = adapter.client
+      } else {
+        (repo, client) = try connection()
+      }
       let page = params["page"]?.integer ?? 1
       guard (1...100).contains(page) else { throw TataraError(.invalidResponse) }
       let kind = ItemKind(rawValue: params["kind"]?.string ?? "pullRequest") ?? .pullRequest
-      if let query = params["query"]?.string, !query.isEmpty {
-        return try await .encode(client.search(repo, kind, query, page))
+      let query = params["query"]?.string ?? ""
+      if
+        method == "pulls",
+        params["fresh"]?.boolean != true,
+        let cached = try await client.cachedPage(repo, kind, query, page, params["preferCached"]?.boolean == true ? 86400 : 30)
+      {
+        guard case .object(var value) = try RPCValue.encode(cached) else { throw TataraError(.invalidResponse) }
+        value["cached"] = .bool(true)
+        return .object(value)
       }
-      return try await .encode(client.list(repo, kind, page))
+      if
+        method == "pulls",
+        params["preferCached"]?.boolean == true || params["quick"]?.boolean == true,
+        params["fresh"]?.boolean != true,
+        page == 1,
+        kind == .pullRequest,
+        query.isEmpty,
+        let preview = try await client.listPreview(repo)
+      {
+        guard case .object(var value) = try RPCValue.encode(preview) else { throw TataraError(.invalidResponse) }
+        value["partial"] = .bool(true)
+        return .object(value)
+      }
+      return try await query.isEmpty ? .encode(client.list(repo, kind, page)) : .encode(client.search(repo, kind, query, page))
 
     case "filters":
       let (repo, client) = try connection()
@@ -167,7 +273,12 @@ public actor Backend {
         author: "",
         url: URL(string: "https://\(repo.host)/\(repo.slug)/\(kind == .issue ? "issues" : "pull")/\(number)")!,
       )
-      let loaded = try await client.detail(item)
+      let loaded: ItemDetail =
+        if let cached = try await client.cachedDetail(item, 30) {
+          cached
+        } else {
+          try await client.detail(item)
+        }
       try Task.checkCancellation()
       guard loaded.item.id == item.id, loaded.item.kind == kind else { throw TataraError(.invalidResponse) }
       return try serialize(loaded)
@@ -202,17 +313,30 @@ public actor Backend {
       } else if demo {
         guard let first = try await client.list(repo, .pullRequest, 1).items.first else { throw TataraError(.unavailable) }
         item = first
+      } else if let initialPullRequest {
+        self.initialPullRequest = nil
+        item = try await withTaskCancellationHandler {
+          try await initialPullRequest.value
+        } onCancel: {
+          initialPullRequest.cancel()
+        }
       } else {
         item = try await GitHubAdapter().currentPullRequest(repo)
       }
-      let loaded = try await client.detail(item)
+      let cached = params["fresh"]?.boolean == true ? nil : try await client.cachedDetail(item, 24 * 60 * 60)
+      let loaded: ItemDetail =
+        if let cached {
+          cached
+        } else {
+          try await client.detail(item)
+        }
       try Task.checkCancellation()
       guard generation == epoch else { throw CancellationError() }
       guard loaded.item.kind == .issue || loaded.revision != nil else { throw TataraError(
         .incompleteResponse,
         detail: "The review has no immutable revision.",
       ) }
-      guard loaded.item.id == item.id else { throw TataraError(
+      guard loaded.item.id == item.id, loaded.item.kind == item.kind else { throw TataraError(
         .invalidResponse,
         detail: "The review source returned another item.",
       ) }
@@ -221,7 +345,11 @@ public actor Backend {
       searchPreparation?.cancel()
       searchPreparation = nil
       searchDocuments = nil
+      if detail?.revision != loaded.revision {
+        releaseWorkspaces()
+      }
       detail = loaded
+      rememberVisitIdentity(loaded)
       materializedRoots = [:]
       sessionState = restored
       previews = [:]
@@ -229,7 +357,20 @@ public actor Backend {
       value["drafts"] = try serializeDraft()
       value["reviewState"] = try .encode(sessionState)
       value["hunks"] = try .encode(ReviewHunk.all(in: loaded.files))
+      value["cached"] = .bool(cached != nil)
       return .object(value)
+
+    case "open.check":
+      let (_, client) = try connection()
+      let current = try owned(params)
+      let epoch = generation
+      let latest = try await client.detail(current.item)
+      try Task.checkCancellation()
+      guard generation == epoch else { throw CancellationError() }
+      guard latest.item.id == current.item.id, latest.item.kind == current.item.kind else {
+        throw TataraError(.invalidResponse)
+      }
+      return .object(["changed": .bool(latest != current)])
 
     case "refresh":
       let (repo, client) = try connection()
@@ -243,7 +384,12 @@ public actor Backend {
       try Task.checkCancellation()
       guard generation == epoch, !selectionPending else { throw CancellationError() }
       generation += 1
+      if current.revision != updated.revision {
+        releaseWorkspaces()
+        materializedRoots = [:]
+      }
       detail = updated
+      rememberVisitIdentity(updated)
       sessionState = restored
       searchPreparation?.cancel()
       searchPreparation = nil
@@ -264,18 +410,45 @@ public actor Backend {
         .invalidResponse,
         detail: "Unknown changed file.",
       ) }
+      let limit: UInt64? =
+        switch params["graphLimit"] {
+        case nil: DiffRequest.defaultGraphLimit
+        case .some(.string("max")): .max
+        case .some(.number(let value)) where value <= 9_007_199_254_740_991: UInt64(exactly: value)
+        default: nil
+        }
+      guard let limit, limit > 0 else { throw TataraError(
+        .invalidResponse,
+        detail: "graphLimit must be a positive safe integer or max.",
+      ) }
+      let revealing: SourceLocation?
+      if let reveal = params["reveal"] {
+        guard
+          let line = reveal["line"]?.integer,
+          line > 0,
+          let side = reveal["side"]?.string.flatMap(InlineComment.Side.init(rawValue:))
+        else { throw TataraError(.invalidLine) }
+        revealing = .init(path: path, line: line, side: side)
+      } else {
+        revealing = nil
+      }
       await progress("Preparing immutable files")
+      let projectionOnly = params["projectionOnly"]?.boolean == true
       async let rendered = diff.render(.init(
         repository: current.item.id.repository,
         revision: revision,
         file: file,
+        revealing: revealing,
+        graphLimit: limit,
       ))
-      async let old: Data = file.isNonSource == true || file.status == "added"
-        ? Data()
-        : client.content(current.item.id.repository, revision.mergeBase, file.previousPath ?? path)
-      async let new: Data = file.isNonSource == true || file.status == "removed"
-        ? Data()
-        : client.content(current.item.id.repository, revision.head, path)
+      async let old: Data? = projectionOnly || file.isNonSource == true
+        ? nil
+        : file.status == "added"
+          ? Data()
+          : client.content(current.item.id.repository, revision.mergeBase, file.previousPath ?? path)
+      async let new: Data? = projectionOnly || file.isNonSource == true
+        ? nil
+        : file.status == "removed" ? Data() : client.content(current.item.id.repository, revision.head, path)
       let (before, after, structural) = try await (old, new, rendered)
       guard generation == epoch else { throw CancellationError() }
       let location = try structural.firstChange()
@@ -283,8 +456,11 @@ public actor Backend {
       let configuration = AnalysisConfiguration(repositoryDirectory: source)
       var local = RPCValue.null
       var baseWorkspace = RPCValue.null
+      var resumedPath: String?
+      let resumePath = params["resumeSource"]?["path"]?.string
+      let resumeSide = params["resumeSource"]?["side"]?.string.flatMap(InlineComment.Side.init(rawValue:))
       // Worktree materialization never starts an LSP server or generates build settings.
-      if params["checkout"]?.boolean != false, structural.status != "binary" {
+      if !projectionOnly, params["checkout"]?.boolean != false, structural.status != "binary" {
         let context = AnalysisContext(item: current.item.id, revision: revision, path: path, side: .right, line: 1, column: 0)
         let workspace = try await materialize(
           context: context,
@@ -301,10 +477,15 @@ public actor Backend {
         }
         materializedRoots[workspace.directory] = revision.head
         let headDirectory = try await workspace.canonicalDirectory()
+        if let resumePath, resumeSide == .right {
+          _ = try await workspace.text(path: resumePath)
+          resumedPath = headDirectory + "/" + resumePath
+        }
         local = .object([
           "root": .string(headDirectory),
           "source": .string(source ?? ""),
           "path": .string(headDirectory + "/" + path),
+          "lease": .string(workspace.leasePath),
         ])
         if file.status != "added" {
           let beforeContext = AnalysisContext(
@@ -327,27 +508,40 @@ public actor Backend {
           _ = try await base.text(path: file.previousPath ?? path)
           materializedRoots[base.directory] = revision.mergeBase
           let baseDirectory = try await base.canonicalDirectory()
+          if let resumePath, resumeSide == .left {
+            _ = try await base.text(path: resumePath)
+            resumedPath = baseDirectory + "/" + resumePath
+          }
           baseWorkspace = .object([
             "root": .string(baseDirectory),
             "path": .string(baseDirectory + "/" + (file.previousPath ?? path)),
+            "lease": .string(base.leasePath),
           ])
         }
       }
       guard generation == epoch else { throw CancellationError() }
       try await validateMaterializedSources()
       guard generation == epoch else { throw CancellationError() }
+      if resumePath != nil, resumedPath == nil {
+        throw TataraError(.unavailable, detail: "The saved position requires its immutable source checkout.")
+      }
+      let reviewAnchors: [String: [[Int]]] = Dictionary(uniqueKeysWithValues: InlineComment.Side.allCases.map { side in
+        (side.rawValue, file.anchors.ranges(on: side).map { [$0.lowerBound, $0.upperBound] })
+      })
       return .object([
         "path": .string(path),
         "previousPath": file.previousPath.map(RPCValue.string) ?? .null,
         "head": .string(revision.head),
         "mergeBase": .string(revision.mergeBase),
-        "before": structural.status == "binary" ? .null : try Self.text(before),
-        "after": structural.status == "binary" ? .null : try Self.text(after),
+        "before": structural.status == "binary" ? .null : try before.map(Self.text) ?? .null,
+        "after": structural.status == "binary" ? .null : try after.map(Self.text) ?? .null,
         "diff": try .encode(structural),
         "initial": try .encode(location),
         "workspace": local,
         "baseWorkspace": baseWorkspace,
+        "resumedPath": resumedPath.map(RPCValue.string) ?? .null,
         "status": .string(file.status),
+        "reviewAnchors": try .encode(reviewAnchors),
         "binary": .bool(structural.status == "binary"),
       ])
 
@@ -450,6 +644,13 @@ public actor Backend {
     case "review.sessions":
       let current = try owned(params)
       return try await .encode(savedReviews().list(ReviewSessionIdentity(account: account, detail: current)))
+
+    case "review.saved":
+      let current = try owned(params)
+      return try await .encode(savedReviews().read(
+        ReviewSessionIdentity(account: account, detail: current),
+        id: params.required("id"),
+      ))
 
     case "review.forget":
       let current = try owned(params)
@@ -670,6 +871,11 @@ public actor Backend {
   }
 
   public func close() async {
+    worktreeCleanup?.cancel()
+    _ = await worktreeCleanup?.value
+    worktreeCleanup = nil
+    initialPullRequest?.cancel()
+    initialPullRequest = nil
     let search = searchPreparation
     searchPreparation = nil
     search?.cancel()
@@ -698,6 +904,8 @@ public actor Backend {
   private var forge: ForgeClient?
   private var diff: DiffClient?
   private var account = ""
+  private var visitedItems = [(identity: ReviewSessionIdentity, title: String)]()
+  private var initialPullRequest: Task<ForgeItem, any Error>?
   private var localComparison: LocalComparison?
   private var detail: ItemDetail?
   private var generation = 0
@@ -715,6 +923,8 @@ public actor Backend {
   private var demo = false
   private var materializedRoots = [URL: String]()
   private var workspaceTasks = [String: (UUID, Task<AnalysisWorkspace, any Error>)]()
+  private var worktreePolicy = AnalysisWorktreePolicy()
+  private var worktreeCleanup: Task<Void, Never>?
 
   private var draft: [ReviewDraft] {
     sessionState.drafts
@@ -726,6 +936,11 @@ public actor Backend {
       detail: "Binary files cannot be opened as source buffers.",
     ) }
     return .string(text)
+  }
+
+  private func releaseWorkspaces() {
+    for (_, task) in workspaceTasks.values { task.cancel() }
+    workspaceTasks.removeAll()
   }
 
   private func materialize(
@@ -743,8 +958,12 @@ public actor Backend {
       token = pending.0
       task = pending.1
     } else {
-      guard workspaceTasks.count < 8 else { throw TataraError(.unavailable, detail: "The session worktree limit is reached.") }
+      guard workspaceTasks.count < worktreePolicy.maxCount else { throw TataraError(
+        .unavailable,
+        detail: "The session worktree limit is reached.",
+      ) }
       token = UUID()
+      let policy = worktreePolicy
       task = Task {
         try await AnalysisWorkspace.prepare(
           context: context,
@@ -753,6 +972,7 @@ public actor Backend {
           scope: scope,
           cacheDirectory: cacheDirectory,
           configureBuildSettings: configureBuildSettings,
+          retention: policy,
         )
       }
       workspaceTasks[key] = (token, task)
@@ -802,6 +1022,16 @@ public actor Backend {
   private func savedReviews() throws -> ReviewSessionStore {
     guard let reviewStore else { throw TataraError(.configuration) }
     return reviewStore
+  }
+
+  private func rememberVisitIdentity(_ detail: ItemDetail) {
+    guard detail.item.kind == .pullRequest else { return }
+    let identity = ReviewSessionIdentity(account: account, detail: detail)
+    visitedItems.removeAll { $0.identity == identity }
+    visitedItems.insert((identity, detail.item.title), at: 0)
+    if visitedItems.count > 20 {
+      visitedItems.removeLast()
+    }
   }
 
   private func reloadState(_ current: ItemDetail) async throws {

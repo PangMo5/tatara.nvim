@@ -19,7 +19,10 @@ Choose an installation method. All methods use the Swift backend built from sour
 **vim.pack** with PackSpec support in current Neovim nightly
 
 ```lua
-vim.pack.add({ { src = 'https://github.com/PangMo5/tatara.nvim', version = 'main' } })
+vim.pack.add({
+  'https://github.com/OXY2DEV/markview.nvim',
+  { src = 'https://github.com/PangMo5/tatara.nvim', version = 'main' },
+})
 ```
 
 **lazy.nvim**
@@ -45,11 +48,20 @@ See the [installation guide](docs/INSTALL.md) for toolchain selection, updates, 
 
 ## Open a review
 
+Open a PR from any directory by pasting its URL or specifying the repository and number.
+
+| In a running Neovim | In the terminal |
+| --- | --- |
+| `:Tatara https://github.com/OWNER/REPO/pull/123` | `tatara https://github.com/OWNER/REPO/pull/123` |
+| `:Tatara --repo OWNER/REPO --number 123` | `tatara --repo OWNER/REPO --number 123` |
+
+For GitHub Enterprise Server, paste the full PR URL or add `--host HOST` to the flags. Both entry points use the account that `gh` selects for that host.
+
 With the terminal launcher installed, run these commands from a repository.
 
 ```sh
 cd /path/to/repository
-# Opens this branch's PR or lets you choose a PR when the branch has none.
+# Resume a recent review or open a pull request for this checkout.
 tatara
 # Open a particular PR in this repository.
 tatara --number 123
@@ -66,7 +78,7 @@ tatara --issues
 tatara --language ko --files-view list --sidebar-width 40 --wrap off
 ```
 
-With any installation method, `nvim -c Tatara` opens the current branch's PR or the repository's PR selector when the branch has no PR. Use `:Tatara 123` to open a specified PR and `:Tatara list` or `:Tatara issues` for detailed selectors with search, filters, presets and pagination. Ctrl-p is the quick switcher. Startup commands wait for `VimEnter` callbacks so session restoration runs before the review tab opens.
+With any installation method, `:Tatara` focuses an open review or offers to resume a recently viewed PR. On a first visit it opens the branch's PR or the repository's PR selector. Use `:Tatara resume` to return to the last PR directly, `:Tatara 123` for a specific PR, or `:Tatara list` and `:Tatara issues` for detailed selectors with search, filters, presets and pagination. Ctrl-p is the quick switcher. Startup commands wait for `VimEnter` callbacks so session restoration runs before the review tab opens.
 
 ### Local reviews
 
@@ -80,6 +92,7 @@ Use `c` on a source line or visual range and `:write` to save a local comment. `
 
 - Files, the PR overview and the two diff sides are real Neovim windows. Use your normal window navigation; Tatara installs no global navigation mappings.
 - Closing a review's content split restores it with the same buffer and view. Resize the splits with Neovim's window commands or use `:Tatara close` to close the review.
+- Ordinary buffer navigation keeps unrelated buffers out of review panes. Native jumps within the reviewed sources and projections still work.
 - Difftastic owns structural alignment and changed-token emphasis by default. Native extmarks, virtual filler and folds display that alignment in immutable file buffers; the line-diff engine does not replace it. Set `diff = { engine = 'native' }` to explicitly choose Neovim's diff engine.
 - The root opens a combined structural diff. Narrow file views show both source sides in a unified projection. Every source row retains its immutable path, side and line for comments; Enter opens the corresponding ordinary file buffer for your configured LSP. Projections are derived review views and are not attached to a language server as fictitious files.
 - The PR summary stays above Files, with semantic colors for status, branches, directories and change counts. Moving the Files cursor previews that file or directory without moving focus; Enter opens the true source buffer. Paths stick in the content winbar. Switch Overview/Diff/Discussion/Checks with `g[` / `g]`, clickable headings, or `<LocalLeader>1` / `2` / `3` / `4`.
@@ -87,6 +100,7 @@ Use `c` on a source line or visual range and `:write` to save a local comment. `
 - Diff previews abbreviate very long lines with an ellipsis. Press Enter to open the complete source line. Files with very long lines initially open without wrapping, and `gw` can toggle wrapping in the source view.
 - Native `/`, `n`/`N`, motions, folds and jumplist behavior remain Neovim's responsibility in source buffers. Files `/` opens a path picker, and `g/` searches immutable PR contents.
 - With MiniPick already configured, Files `/` uses its existing layout, mappings and preview UI with asynchronous FFF ranking and exact Unicode match highlights. Other editors use their standard UI provider; a custom `picker` can implement the same cancellable query contract. Content search offers plain text, regex and fuzzy modes.
+- In MiniPick content search, Ctrl-q retains matches in the review's location list. Use `:lnext`, `:lprev` and `:lolder` to navigate matches and prior searches.
 - Initial source focus goes to the first changed line; exact content-search targets take priority.
 - Tatara starts no LSP servers, changes no LSP capabilities and does not configure diagnostics. Define and enable your servers normally with `vim.lsp.config` / `vim.lsp.enable`. Semantic features still depend on your server's build metadata and indexing.
 - Xcode workspace/scheme selection and BSP configuration remain user-owned. Use an explicit asynchronous `prepare(context, done)` hook for build-system setup before buffers open. `User TataraWorkspaceReady` also exposes the checkout identity for observers. No project-authored setup is executed automatically.

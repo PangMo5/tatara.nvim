@@ -283,7 +283,8 @@ private final class EditorAudit {
       columns: columns,
       rows: rows,
       environment: ["TATARA_TEST_BACKEND": backend.path, "TATARA_SOURCE_ROOT": root.path],
-      cwd: root,
+      // The user-config probe should not resolve the repo's lazy.lua as lazy.nvim.
+      cwd: user ? artifacts : root,
       artifacts: artifacts,
     )
     try terminal.wait("Keep review navigation within bounds")
@@ -344,6 +345,7 @@ private final class EditorAudit {
     let windows = try lua("""
       local api=vim.api; local result={}
       vim.cmd('redraw!')
+      assert(not vim.fn.execute('messages'):find('E36: Not enough room',1,true), 'The review hit a native layout error')
       local s=A.session()
       if s and s.inline_editor and api.nvim_win_is_valid(s.inline_editor.win) then
         assert(api.nvim_get_current_win()==s.inline_editor.win, 'Resize moved focus out of the composer')
@@ -410,14 +412,16 @@ private final class EditorAudit {
       for _,win in ipairs(api.nvim_tabpage_list_wins(0)) do
         local cfg=api.nvim_win_get_config(win)
         local bar=vim.wo[win].winbar
-        if \(chrome) and cfg.relative=='' then
+        if \(chrome) and s and s:owns_window(win) and cfg.relative=='' then
           for _,corner in ipairs({'╭','╮','╰','╯'}) do
             assert(not bar:find(corner,1,true), 'Split has a simulated rounded border')
           end
           if not vim.wo[win].number then
             assert(not vim.wo[win].statuscolumn:find('│',1,true), 'Source gutter draws a second border')
           end
-          assert(vim.wo[win].statusline==vim.go.statusline,'Window-local statusline hides actions')
+          if s:owns_window(api.nvim_get_current_win()) then
+            assert(vim.wo[win].statusline==vim.go.statusline,'Window-local statusline hides actions')
+          end
         end
         result[#result+1]={win=win,config=cfg,position=api.nvim_win_get_position(win),
           width=api.nvim_win_get_width(win),height=api.nvim_win_get_height(win),

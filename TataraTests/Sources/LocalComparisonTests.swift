@@ -51,6 +51,7 @@ struct LocalComparisonTests {
       "localBase": .string("HEAD~"),
       "includeWorktree": .bool(false),
       "source": .string(source.path),
+      "worktrees": try .encode(AnalysisWorktreePolicy(enabled: false)),
     ]))
     let opened = try await backend.call("open", .object(["kind": .string("localComparison")]))
     let original = try opened.decode(ItemDetail.self)

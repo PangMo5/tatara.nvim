@@ -3,6 +3,7 @@
 
 local api, T, D = vim.api, require('tatara'), require('tatara.diff')
 local errors, events = {}, {}
+local comment_actions
 T.setup({
   backend = vim.env.TATARA_TEST_BACKEND or vim.uv.cwd() .. '/.artifacts/products/release-arm64/tatara',
   layout = { stacked_below = 1 },
@@ -10,6 +11,14 @@ T.setup({
   notify = function(message, level)
     if level == vim.log.levels.ERROR then
       errors[#errors + 1] = message
+    end
+  end,
+  select = function(items, opts, done)
+    if opts.kind == 'tatara.comment_actions' then
+      comment_actions = items
+      done(nil)
+    else
+      vim.ui.select(items, opts, done)
     end
   end,
 })
@@ -39,16 +48,118 @@ local function escape()
   vim.cmd.stopinsert()
   key('<Esc>')
 end
+local function clear_search(word)
+  local win, buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  assert(vim.fn.search('\\<' .. word .. '\\>', 'cw') > 0, 'Missing search word: ' .. word)
+  api.nvim_feedkeys('#', 'mx', false)
+  assert(vim.v.hlsearch == 1, 'Native search did not activate highlighting')
+  local cursor, pattern = api.nvim_win_get_cursor(win), vim.fn.getreg('/')
+  api.nvim_feedkeys(vim.keycode('<Esc>'), 'mx', false)
+  assert(vim.v.hlsearch == 0, 'Escape did not clear native search highlighting')
+  assert(api.nvim_get_current_win() == win and api.nvim_get_current_buf() == buf)
+  assert(vim.deep_equal(api.nvim_win_get_cursor(win), cursor) and vim.fn.getreg('/') == pattern and vim.o.hlsearch)
+end
 local function run()
+  vim.o.hlsearch = true
+  local search_escapes = 0
+  vim.keymap.set('n', '<Esc>', function()
+    search_escapes = search_escapes + 1
+    vim.cmd.nohlsearch()
+  end)
   T.open({ demo = true })
   wait('ready', function()
     return events.TataraReady and T.get_context().view == 'combined'
   end)
+  local combined = T.get_context().windows.right
+  api.nvim_set_current_win(combined)
+  local combined_buf = api.nvim_get_current_buf()
+  local combined_text = text()
+  local combined_cursor = api.nvim_win_get_cursor(combined)
+  clear_search('guard')
+  assert(search_escapes == 1, 'The projected diff shadowed the user search mapping')
+  api.nvim_win_set_cursor(combined, combined_cursor)
+  key(']c')
+  local focused = assert(T.get_context().comment_key, 'Comment motion did not focus the inline card')
+  local inline = api.nvim_get_current_buf()
+  local inline_win = api.nvim_get_current_win()
+  assert(api.nvim_win_get_buf(combined) == combined_buf, 'Comment focus replaced the combined diff')
+  assert(inline ~= combined_buf and vim.bo[inline].readonly and not vim.bo[inline].modifiable)
+  assert(vim.api.nvim_get_current_line() == 'Keep the empty collection case covered.')
+  assert(not T.get_context().reviewable, 'A comment body was exposed as a source anchor')
+  clear_search('Keep')
+  assert(T.get_context().comment_key == focused, 'Dismissing search also dismissed the comment')
+  vim.cmd('normal! w')
+  assert(api.nvim_win_get_cursor(inline_win)[2] > 0, 'The native cursor could not move within the comment')
+  assert(not pcall(api.nvim_buf_set_lines, inline, 0, 1, false, { 'Do not edit this comment' }))
+  key('<CR>')
+  wait('comment actions', function()
+    return comment_actions
+  end)
+  assert(vim.tbl_contains(
+    vim.tbl_map(function(action)
+      return action.key
+    end, comment_actions),
+    'r'
+  ))
+  key('gc')
+  assert(vim.b.tatara_dialog.title == 'Comments' and not vim.bo.modifiable)
+  assert(api.nvim_get_current_line() == 'Keep the empty collection case covered.')
+  escape()
+  assert(T.get_context().comment_key == focused)
+  assert(api.nvim_get_current_win() == inline_win and api.nvim_get_current_buf() == inline)
+  assert(text(combined_buf) == combined_text, 'Reading a comment changed the combined diff')
+  local s = require('tatara.chrome').sessions[T.get_context().tab]
+  local comments = s.detail.comments
+  comments[#comments + 1] = {
+    id = 999,
+    key = 'review:999',
+    author = 'reviewer',
+    body = 'Opening declaration',
+    anchor = { path = 'Sources/Selection.swift', line = 1, side = 'RIGHT' },
+  }
+  key(']c')
+  wait('Comment elsewhere reveals its source row in the diff', function()
+    local context = T.get_context()
+    local doc = D.document(api.nvim_win_get_buf(context.windows.right))
+    return context.view == 'combined'
+      and context.comment_key == 'review:999'
+      and doc
+      and vim.iter(doc.locations):any(function(location)
+        return location.path == 'Sources/Selection.swift' and location.line == 1
+      end)
+  end)
+  key('[c')
+  wait('Previous comment changes the projected file without opening native source', function()
+    local context = T.get_context()
+    return context.view == 'combined'
+      and context.comment_key == focused
+      and D.document(api.nvim_win_get_buf(context.windows.right))
+  end)
+  comments[#comments] = nil
   T.open_file('Sources/ReviewQueue.swift', { side = 'RIGHT', line = 5, native = true })
   wait('source', function()
     return T.get_context().view == 'diff' and vim.bo.buftype == ''
   end)
   local source, original = api.nvim_get_current_buf(), text()
+  clear_search('guard')
+  assert(search_escapes == 2, 'The source buffer shadowed the user search mapping')
+  api.nvim_win_set_cursor(0, { 5, 0 })
+  api.nvim_feedkeys('j', 'mx', false)
+  assert(T.get_context().comment_key == focused, 'j skipped the comment at the active source line')
+  assert(vim.bo.buftype == 'nofile' and not vim.bo.modifiable and api.nvim_get_current_buf() ~= source)
+  vim.cmd('normal! G$')
+  api.nvim_feedkeys('j', 'mx', false)
+  assert(not T.get_context().comment_key and T.get_context().line == 6, 'j did not return to source after the card')
+  api.nvim_feedkeys('k', 'mx', false)
+  assert(T.get_context().comment_key == focused, 'k skipped the card above the active source line')
+  vim.cmd('normal! gg0')
+  api.nvim_feedkeys('k', 'mx', false)
+  assert(not T.get_context().comment_key, 'k did not return to source before the card')
+  assert(api.nvim_get_current_buf() == source and text() == original and T.get_context().line == 5)
+  api.nvim_feedkeys('j', 'mx', false)
+  assert(T.get_context().comment_key == focused)
+  api.nvim_feedkeys(vim.keycode('<Esc>'), 'mx', false)
+  assert(not T.get_context().comment_key and api.nvim_get_current_buf() == source, 'Escape did not leave the comment')
   key('gH')
   wait('hunk reviewed', function()
     return text(api.nvim_win_get_buf(T.get_context().windows.files)):find('h1/1', 1, true)
@@ -155,7 +266,7 @@ local function run()
   end)
   T.close()
   print(
-    'Neovim review workflow passed: durable drafts/summary/progress, filtered projections, immutable suggestions, file-comment preview, native JSON export and saved-review workspace; no forge writes.'
+    'Neovim review workflow passed: comment focus, durable drafts, filtered projections, immutable suggestions, file-comment preview, JSON export and saved reviews; no forge writes.'
   )
 end
 local ok, err = xpcall(run, debug.traceback)

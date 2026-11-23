@@ -84,7 +84,7 @@ public actor RPCTransport {
       else { throw TataraError(.invalidResponse, detail: "Invalid, duplicate or excessive RPC requests.") }
       lastID = id
       let params = value["params"] ?? .object([:])
-      if method == "write.confirm" {
+      if method == "write.confirm" || method == "review.visit" {
         writes.insert(id)
       }
       tasks[id] = Task {

@@ -18,6 +18,10 @@ end
 local function present(x)
   return x ~= nil and x ~= vim.NIL
 end
+function M.line_diff_reason(result)
+  local language = result and present(result.diff) and result.diff.language
+  return language and language:match('^Text %(.+%)$') or nil
+end
 local function changed(line)
   if not present(line) then
     return false
@@ -336,6 +340,59 @@ function M.sync(buffers, windows, origin)
     end
   end
 end
+function M.transfer_cursor(buffers, windows, origin, target)
+  local from = origin == windows[1] and 1 or origin == windows[2] and 2
+  if not from or target ~= windows[3 - from] then
+    return
+  end
+  local plan = plans[buffers.RIGHT]
+  if
+    not plan
+    or not api.nvim_win_is_valid(origin)
+    or api.nvim_win_get_buf(windows[1]) ~= buffers.LEFT
+    or api.nvim_win_get_buf(windows[2]) ~= buffers.RIGHT
+  then
+    return
+  end
+  local from_buf, to_buf = api.nvim_win_get_buf(origin), api.nvim_win_get_buf(target)
+  local cursor = api.nvim_win_get_cursor(origin)
+  local from_doc, to_doc = M.document(from_buf), M.document(to_buf)
+  for _, pair in ipairs(plan.rows) do
+    if present(pair[from]) and pair[from] >= cursor[1] then
+      local row = pair[3 - from]
+      if pair[from] ~= cursor[1] or not present(row) then
+        return
+      end
+      local a, b = from_doc and from_doc.locations[cursor[1]], to_doc and to_doc.locations[row]
+      if from_doc and (not a or not b) then
+        return
+      end
+      local a_offset, b_offset = a and a.offset or 0, b and b.offset or 0
+      local source = api.nvim_buf_get_lines(from_buf, cursor[1] - 1, cursor[1], false)[1]:sub(a_offset + 1)
+      local destination = api.nvim_buf_get_lines(to_buf, row - 1, row, false)[1]:sub(b_offset + 1)
+      local column = vim.str_utfindex(source, 'utf-32', math.max(0, cursor[2] - a_offset), false)
+      api.nvim_win_set_cursor(target, { row, b_offset + vim.str_byteindex(destination, 'utf-32', column, false) })
+      return
+    end
+  end
+end
+local function reviewable(anchors, side, line)
+  if not present(anchors) then
+    return nil
+  end
+  local ranges = anchors[side]
+  local low, high = 1, #ranges + 1
+  while low < high do
+    local middle = math.floor((low + high) / 2)
+    if ranges[middle][1] <= line then
+      low = middle + 1
+    else
+      high = middle
+    end
+  end
+  return low > 1 and ranges[low - 1][2] >= line
+end
+
 function M.projection(results, side_filter)
   local lines, locations, spans, headers, header_paths = {}, {}, {}, {}, {}
   local current_path
@@ -350,10 +407,17 @@ function M.projection(results, side_filter)
   for _, result in ipairs(results) do
     current_path = result.path
     local title = result.path .. (present(result.previousPath) and (' ← ' .. result.previousPath) or '')
+    local reason = M.line_diff_reason(result)
+    if reason then
+      current_path = reason .. ' · ' .. current_path
+      title = reason .. ' · ' .. title
+    end
     append(title)
     headers[#lines] = result.path
     if result.error then
-      append(result.error)
+      for _, line in ipairs(vim.split(result.error, '\n', { plain = true })) do
+        append(line)
+      end
     elseif result.binary then
       append(require('tatara.config').text('Binary file'))
     elseif #result.diff.rows == 0 then
@@ -388,10 +452,15 @@ function M.projection(results, side_filter)
                 path = result.path,
                 line = line.number,
                 side = side,
+                reviewable = reviewable(result.reviewAnchors, side, line.number),
                 offset = #prefix,
                 preview_bytes = preview,
                 alternate = not side_filter and shared and { side = 'LEFT', line = l.number } or nil,
               }, line.spans)
+            elseif side_filter then
+              -- A long one-sided region needs real scroll positions in the
+              -- projection. The spacer carries no source identity.
+              append('')
             end
           end
         end
@@ -403,62 +472,15 @@ function M.projection(results, side_filter)
 end
 function M.align_projections(results, buffers, windows)
   local left, right = M.document(buffers.LEFT), M.document(buffers.RIGHT)
-  local indices = { LEFT = {}, RIGHT = {} }
-  for side, doc in pairs({ LEFT = left, RIGHT = right }) do
-    for row, location in pairs(doc.locations) do
-      indices[side][location.path .. ':' .. location.line] = row
+  for _, result in ipairs(results) do
+    if present(result.diff) and result.diff.status == 'changed' then
+      assert(present(result.diff.alignment), 'Difftastic must provide complete source alignment')
     end
   end
+  assert(#left.lines == #right.lines, 'Paired projections must have equal row counts')
   local rows = {}
-  for _, result in ipairs(results) do
-    for row, path in pairs(left.headers) do
-      if path == result.path then
-        local other
-        for r, p in pairs(right.headers) do
-          if p == path then
-            other = r
-            break
-          end
-        end
-        rows[#rows + 1] = { row, other or vim.NIL }
-        break
-      end
-    end
-    if present(result.diff) and #result.diff.rows > 0 then
-      local alignment = result.diff.alignment
-      if result.diff.status == 'created' or result.diff.status == 'deleted' then
-        -- Difftastic's whole-file variants deliberately omit aligned_lines.
-        -- Their typed source rows define a unique one-sided alignment.
-        alignment = {}
-        local created = result.diff.status == 'created'
-        for index, row in ipairs(result.diff.rows) do
-          local line = row[created and 'right' or 'left']
-          assert(
-            present(line) and line.number == index and not present(row[created and 'left' or 'right']),
-            'Invalid whole-file source coordinates'
-          )
-          alignment[#alignment + 1] = created and { vim.NIL, line.number } or { line.number, vim.NIL }
-        end
-      elseif result.diff.status == 'unchanged' then
-        alignment = {}
-        for _, row in ipairs(result.diff.rows) do
-          assert(
-            present(row.left) and present(row.right) and row.left.number == row.right.number,
-            'Invalid unchanged source coordinates'
-          )
-          alignment[#alignment + 1] = { row.left.number, row.right.number }
-        end
-      else
-        assert(present(alignment), 'Difftastic must provide complete source alignment')
-      end
-      for _, pair in ipairs(alignment) do
-        local l = present(pair[1]) and indices.LEFT[result.path .. ':' .. pair[1]] or vim.NIL
-        local r = present(pair[2]) and indices.RIGHT[result.path .. ':' .. pair[2]] or vim.NIL
-        if present(l) or present(r) then
-          rows[#rows + 1] = { l, r }
-        end
-      end
-    end
+  for row = 1, #left.lines do
+    rows[row] = { row, row }
   end
   plans[buffers.RIGHT] = { rows = rows, buffers = buffers, windows = windows }
   M.reflow(buffers, windows)

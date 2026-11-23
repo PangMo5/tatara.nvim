@@ -1,6 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 PangMo5 and contributors
 -- SPDX-License-Identifier: AGPL-3.0-only
 local api = vim.api
+local chrome = require('tatara.chrome')
 local M = {}
 local function valid(win)
   return win and api.nvim_win_is_valid(win)
@@ -72,9 +73,6 @@ function M.open(s, buf, title, placement, on_closed)
       style = 'minimal',
       border = border,
     }
-    if border ~= 'none' then
-      options.title = title
-    end
     if valid(parent) then
       if placement.spanning and valid(s.left_win) and valid(s.right_win) then
         local l, r = api.nvim_win_get_position(s.left_win), api.nvim_win_get_position(s.right_win)
@@ -134,11 +132,20 @@ function M.open(s, buf, title, placement, on_closed)
       else
         options.row = math.max(0, height - options.height - 2)
       end
-      options.footer, options.footer_pos = placement.footer, 'left'
+    end
+    if border ~= 'none' then
+      local header = placement and placement.context and (title .. ' · ' .. placement.context) or title
+      options.title = chrome.fit(header, options.width)
+      if valid(parent) and placement.footer then
+        options.footer, options.footer_pos = chrome.fit(placement.footer, options.width), 'left'
+      end
     end
     return options
   end
-  local win = api.nvim_open_win(buf, true, geometry())
+  -- WinEnter must see the registered window before chrome changes its layout.
+  local win = api.nvim_open_win(buf, false, geometry())
+  s:own_child_window(win)
+  api.nvim_set_current_win(win)
   initial = false
   vim.w[win].tatara_anchor = placement and placement.anchor and { win = parent, row = placement.anchor } or nil
   vim.wo[win].winhl =

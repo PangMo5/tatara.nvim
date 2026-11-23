@@ -14,6 +14,7 @@ jobs:
     timeout-minutes: 30
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      TATARA_TEST_MARKVIEW_RTP: ${{ github.workspace }}/.artifacts/dependencies/markview.nvim
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -30,6 +31,12 @@ jobs:
       - run: swift Scripts/Tatara.swift localizations --check
       - run: swift Scripts/Tatara.swift test
       - run: swift Scripts/Tatara.swift build release
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: OXY2DEV/markview.nvim
+          ref: aadb6d817577d553bbef61e8b9073f1bf4b87e08
+          path: .artifacts/dependencies/markview.nvim
+          persist-credentials: false
       - run: swift Scripts/Tatara.swift nvim-test
       - run: swift Scripts/Tatara.swift nvim-smoke
       - run: swift Scripts/Tatara.swift lint

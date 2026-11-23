@@ -8,6 +8,8 @@ Session.__index = Session
 local api = vim.api
 local t = C.text
 local Diff = require('tatara.diff')
+local Navigation = require('tatara.navigation')
+local split_options = { 'diff', 'scrollbind', 'cursorbind', 'foldexpr', 'foldmethod', 'winbar', 'winhl' }
 
 local function scratch(name, ft)
   local existing = vim.fn.bufnr(name)
@@ -32,6 +34,18 @@ end
 local function valid(win)
   return win and api.nvim_win_is_valid(win)
 end
+local function review_source(session, buf, source)
+  source = source or vim.b[buf].tatara or session.extra_sources[buf]
+  local revision = session:revision()
+  if
+    type(source) == 'table'
+    and source.session == session.id
+    and source.head == revision.head
+    and source.merge_base == revision.mergeBase
+  then
+    return source
+  end
+end
 local function null(value)
   return value == nil or value == vim.NIL
 end
@@ -55,6 +69,8 @@ function Session.new(opts)
     owned_maps = {},
     saved_options = {},
     extra_sources = {},
+    pane_views = {},
+    child_windows = {},
     namespace = api.nvim_create_namespace('tatara-' .. tostring(vim.uv.hrtime())),
     file_generation = 0,
     closed = false,
@@ -69,6 +85,10 @@ function Session.new(opts)
     prepared_workspaces = {},
   }, Session)
   self.previous_tab = api.nvim_get_current_tabpage()
+  self.personal_options = {}
+  for _, name in ipairs(split_options) do
+    self.personal_options[name] = vim.wo[name]
+  end
   self.source_options = {}
   for _, option in ipairs({ 'number', 'relativenumber', 'signcolumn', 'statuscolumn', 'foldcolumn' }) do
     self.source_options[option] = vim.wo[option]
@@ -90,6 +110,43 @@ function Session.new(opts)
   vim.wo[self.files_win].foldcolumn = '0'
   vim.wo[self.files_win].winfixwidth = true
   self.group = api.nvim_create_augroup('Tatara' .. self.id, { clear = true })
+  api.nvim_create_autocmd('WinNewPre', {
+    group = self.group,
+    callback = function()
+      local win = api.nvim_get_current_win()
+      self.split_origin = nil
+      if not self.closed and self:owns_window(win) then
+        local options = {}
+        for _, name in ipairs(split_options) do
+          options[name] = vim.wo[win][name]
+        end
+        self.split_origin = { win = win, options = options }
+      end
+    end,
+  })
+  api.nvim_create_autocmd('WinNew', {
+    group = self.group,
+    callback = function()
+      local origin = self.split_origin
+      self.split_origin = nil
+      local win = api.nvim_get_current_win()
+      if not origin or win == origin.win then
+        return
+      end
+      vim.schedule(function()
+        if self.closed or not valid(win) or self:owns_window(win) or api.nvim_win_get_config(win).relative ~= '' then
+          return
+        end
+        -- A native split clones its source's options. Restore the editor
+        -- values only where the new window still has the inherited value.
+        for _, name in ipairs(split_options) do
+          if vim.wo[win][name] == origin.options[name] then
+            vim.wo[win][name] = self.personal_options[name]
+          end
+        end
+      end)
+    end,
+  })
   api.nvim_create_autocmd('WinClosed', {
     group = self.group,
     callback = function(event)
@@ -104,6 +161,11 @@ function Session.new(opts)
       elseif win == self.left_win or win == self.right_win then
         self:remember_content_window(win)
       end
+      self.pane_views[win] = nil
+      self.child_windows[win] = nil
+      if self.external_navigation then
+        self.external_navigation[win] = nil
+      end
     end,
   })
   api.nvim_create_autocmd('TabClosed', {
@@ -116,76 +178,163 @@ function Session.new(opts)
       end)
     end,
   })
-  api.nvim_create_autocmd('BufEnter', {
+  api.nvim_create_autocmd('BufLeave', {
     group = self.group,
     callback = function(event)
+      local win = api.nvim_get_current_win()
+      local external = self.external_navigation and self.external_navigation[win]
+      if external and event.buf == external.buf then
+        external.view = vim.fn.winsaveview()
+      end
       if
         self.closed
         or self.applying_file
-        or self.pending_content_windows
         or api.nvim_get_current_tabpage() ~= self.tab
+        or not self:owns_window(win)
       then
+        return
+      end
+      if
+        vim.startswith(api.nvim_buf_get_name(event.buf), 'tatara://' .. self.id .. '/')
+        or review_source(self, event.buf)
+        or self.child_windows[win] == event.buf
+      then
+        self.pane_views[win] = { buf = event.buf, view = vim.fn.winsaveview() }
+      end
+    end,
+  })
+  api.nvim_create_autocmd('BufEnter', {
+    group = self.group,
+    callback = function(event)
+      if self.closed or self.applying_file or self.pending_content_windows then
         return
       end
       local win = api.nvim_get_current_win()
-      if win ~= self.left_win and win ~= self.right_win then
+      self:reconcile_mappings(win, event.buf)
+      if not self:owns_window(win) then
+        if not Navigation.return_from_external(self, win, event.buf) then
+          self:detach_transient_buffer(win, event.buf)
+        end
         return
       end
       local owned_prefix = 'tatara://' .. self.id .. '/'
-      if api.nvim_buf_get_name(event.buf):sub(1, #owned_prefix) == owned_prefix then
+      if self.child_windows[win] then
+        if event.buf ~= self.child_windows[win] then
+          self:restore_pane_buffer(win, event.buf)
+        end
         return
       end
-      local source = vim.b[event.buf].tatara or self:adopt_source(event.buf)
+      if win == self.files_win or win == self.summary_win then
+        if not vim.startswith(api.nvim_buf_get_name(event.buf), owned_prefix) then
+          self:restore_pane_buffer(win, event.buf)
+        end
+        return
+      end
+      local doc = Diff.document(event.buf)
+      local saved_projection = doc and Navigation.saved_projection(self, event.buf)
       if
-        source
-        and source.session == self.id
-        and self.path
-        and (source.path ~= self.path or (self.mode == 'source' and not valid(self.left_win)))
+        doc
         and self.detail
-        and source.head == self:revision().head
-        and source.merge_base == self:revision().mergeBase
+        and (saved_projection or (self.projection_buffers and (event.buf == self.projection_buffers.LEFT or event.buf == self.projection_buffers.RIGHT)))
+        and doc.number == self.detail.item.id.number
+        and doc.head == self:revision().head
+        and doc.merge_base == self:revision().mergeBase
       then
+        if
+          self.mode == (doc.combined and 'combined' or 'unified')
+          and valid(self.right_win)
+          and not saved_projection
+          and api.nvim_win_get_buf(self.right_win) == self.projection_buffers.RIGHT
+          and (
+            not self.projection_paired
+            or (valid(self.left_win) and api.nvim_win_get_buf(self.left_win) == self.projection_buffers.LEFT)
+          )
+        then
+          return
+        end
+        local generation = self.file_generation
         vim.schedule(function()
           if
             not self.closed
-            and valid(win)
+            and generation == self.file_generation
+            and api.nvim_get_current_win() == win
             and api.nvim_win_get_buf(win) == event.buf
-            and (self.path ~= source.path or (self.mode == 'source' and not valid(self.left_win)))
+            and Diff.document(event.buf) == doc
           then
-            local cursor = api.nvim_win_get_cursor(win)
-            self:open_file(
-              source.path,
-              { side = source.side, line = cursor[1], column = cursor[2], record_jump = false }
-            )
+            Navigation.reinstate_projection(self, event.buf, doc)
+            self:restore_projection(win, event.buf, doc)
           end
         end)
-      elseif
-        not source
-        or (self.detail and (source.head ~= self:revision().head or source.merge_base ~= self:revision().mergeBase))
-      then
-        if
-          api.nvim_buf_get_name(event.buf):sub(1, #('tatara://' .. self.id .. '/')) ~= ('tatara://' .. self.id .. '/')
-        then
-          self:cancel_files()
-        end
-        for _, target in pairs({ self.left_win, self.right_win }) do
-          if valid(target) then
-            api.nvim_win_call(target, function()
-              vim.cmd.diffoff()
-            end)
-          end
-        end
-        vim.wo[win].winbar = ' %f'
-        local other = win == self.left_win and self.right_win or self.left_win
-        if valid(other) then
-          local ok = pcall(self.close_content_window, self, other, false)
-          if ok then
-            self.right_win = win
-            self.left_win = nil
-          end
-        end
-        self.mode = 'source'
+        return
       end
+      local source = review_source(self, event.buf)
+      if not source and api.nvim_buf_get_name(event.buf):sub(1, #owned_prefix) == owned_prefix then
+        local generation = self.file_generation
+        vim.schedule(function()
+          if
+            not self.closed
+            and generation == self.file_generation
+            and api.nvim_get_current_win() == win
+            and api.nvim_win_get_buf(win) == event.buf
+          then
+            local jump = Navigation.find(self, win, event.buf)
+            if jump and jump.mode and jump.mode ~= self.mode then
+              Navigation.restore_document(self, win, event.buf)
+            end
+          end
+        end)
+        return
+      end
+      source = source or review_source(self, event.buf, self:adopt_source(event.buf))
+      if not source then
+        self:restore_pane_buffer(win, event.buf)
+        return
+      end
+      if
+        source.reviewable ~= false
+        and (source.path ~= self.path or self.mode ~= 'diff' or not valid(self.left_win))
+      then
+        local generation = self.file_generation
+        vim.schedule(function()
+          if
+            not self.closed
+            and generation == self.file_generation
+            and api.nvim_get_current_win() == win
+            and valid(win)
+            and api.nvim_win_get_buf(win) == event.buf
+            and (self.path ~= source.path or self.mode ~= 'diff' or not valid(self.left_win))
+          then
+            local cursor = api.nvim_win_get_cursor(win)
+            local jump = Navigation.find(self, win, event.buf)
+            self:open_file(source.path, {
+              side = source.side,
+              line = cursor[1],
+              column = cursor[2],
+              record_jump = false,
+              native = jump ~= nil,
+              jump_view = jump and jump.view,
+            })
+          end
+        end)
+      elseif source.reviewable == false then
+        self:cancel_files()
+        self:show_unchanged_source(win)
+      end
+    end,
+  })
+  api.nvim_create_autocmd('TabEnter', {
+    group = self.group,
+    callback = function()
+      local pending = self.pending_file_view
+      if not pending or api.nvim_get_current_tabpage() ~= self.tab then
+        return
+      end
+      vim.schedule(function()
+        if self.pending_file_view == pending and api.nvim_get_current_tabpage() == self.tab then
+          self.pending_file_view = nil
+          self:present_file_view(pending.generation, pending.render)
+        end
+      end)
     end,
   })
   api.nvim_create_autocmd({ 'VimResized', 'WinResized', 'TabEnter' }, {
@@ -210,27 +359,61 @@ function Session.new(opts)
         if not self.applying_file and self.mode == 'diff' and self.current_buffers and valid(self.left_win) then
           Diff.reflow(self.current_buffers, { self.left_win, self.right_win })
           require('tatara.conversations').paint(self, { self.current_result }, self.current_buffers, false)
-        elseif
-          (self.mode == 'combined' or self.mode == 'unified')
-          and self.projection_paired
-          and valid(self.left_win)
-        then
-          Diff.reflow(self.projection_buffers, { self.left_win, self.right_win })
-          require('tatara.conversations').paint(self, self.projection_results, self.projection_buffers, true)
+        elseif (self.mode == 'combined' or self.mode == 'unified') and self.projection_results then
+          if self.projection_paired and valid(self.left_win) then
+            Diff.reflow(self.projection_buffers, { self.left_win, self.right_win })
+            require('tatara.conversations').paint(self, self.projection_results, self.projection_buffers, true)
+          elseif valid(self.right_win) then
+            local buf = api.nvim_win_get_buf(self.right_win)
+            local document = Diff.document(buf)
+            if document then
+              self:paint_projection_notes(buf, document)
+            end
+          end
         end
       end
     end,
   })
   Diff.highlights()
   api.nvim_create_autocmd('ColorScheme', { group = self.group, callback = Diff.highlights })
-  api.nvim_create_autocmd({ 'WinEnter', 'WinLeave' }, {
+  api.nvim_create_autocmd({ 'WinEnter', 'WinLeave', 'TabLeave' }, {
     group = self.group,
     callback = function(event)
       local win = api.nvim_get_current_win()
-      if win == self.left_win or win == self.right_win then
-        if event.event == 'WinEnter' then
+      if event.event == 'WinEnter' and not self.closed then
+        local buf = api.nvim_get_current_buf()
+        self:reconcile_mappings(win, buf)
+        self:detach_transient_buffer(win, buf)
+      end
+      if self.closed or api.nvim_get_current_tabpage() ~= self.tab then
+        return
+      end
+      if event.event == 'TabLeave' then
+        self.leaving_source_win = nil
+        return
+      end
+      local source_win = win == self.left_win or win == self.right_win
+      if event.event == 'WinLeave' then
+        self.leaving_source_win = source_win and win or nil
+      else
+        local origin = self.leaving_source_win
+        self.leaving_source_win = nil
+        if source_win then
           self.active_source_win = win
+          if origin and not self.applying_file and not self.internal_layout then
+            local buffers = (self.mode == 'diff' and C.get().diff.engine == 'difftastic' and self.current_buffers)
+              or (
+                (self.mode == 'combined' or self.mode == 'unified')
+                and self.projection_paired
+                and self.projection_buffers
+              )
+            if buffers then
+              Diff.transfer_cursor(buffers, { self.left_win, self.right_win }, origin, win)
+            end
+          end
         end
+      end
+      if source_win then
         vim.wo[win].cursorline = event.event == 'WinEnter'
       end
     end,
@@ -267,10 +450,23 @@ function Session.new(opts)
           elseif self.mode == 'diff' and self.current_buffers and C.get().diff.engine == 'difftastic' then
             Diff.sync(self.current_buffers, windows, origin)
           end
+          if self.comment_focus and self.comment_focus.win == origin then
+            require('tatara.conversations').update_reader(self)
+          end
           self:update_sticky()
         end)
       end
       self:update_sticky()
+    end,
+  })
+  api.nvim_create_autocmd('CursorMoved', {
+    group = self.group,
+    callback = function()
+      local focus = self.comment_focus
+      if focus and focus.win == api.nvim_get_current_win() and not require('tatara.conversations').focused(self) then
+        require('tatara.conversations').clear_focus(self)
+        require('tatara.chrome').refresh(self, false)
+      end
     end,
   })
   api.nvim_create_autocmd('DiagnosticChanged', {
@@ -390,6 +586,7 @@ function Session.new(opts)
         C.get().layout.preview_on_focus
         and not self.applying_file
         and not self.pending_content_windows
+        and not self.pending_file_view
         and api.nvim_get_current_win() == self.files_win
       then
         local node = self.rows[api.nvim_win_get_cursor(self.files_win)[1]]
@@ -417,24 +614,48 @@ function Session.new(opts)
   self:call('initialize', {
     repository = opts.repository,
     host = opts.host,
+    pullRequestURL = opts.pull_request_url,
     demo = opts.demo,
     source = opts.cwd,
     localBase = opts.local_base,
     includeWorktree = opts.include_worktree,
+    resolveCurrentPullRequest = not opts.local_base
+      and not opts.list
+      and not opts.number
+      and not opts.pull_request_url
+      and opts.history ~= 'latest',
+    worktrees = C.get().worktrees,
   }, function(value)
     self.repository = value.repository
+    self.history_enabled = value.reviewHistory == '1' and (not opts.demo or opts.history ~= nil)
+    if self.history_enabled then
+      require('tatara.history').attach(self)
+    end
     if opts.local_base then
       self:open_item(nil, 'localComparison')
     elseif opts.list then
       self:list({ kind = opts.kind })
+    elseif opts.history and self.history_enabled then
+      require('tatara.history').start(self, opts.history == 'latest')
     else
-      self:open_item(opts.number, opts.kind)
+      self:open_item(value.targetNumber or opts.number, opts.kind)
     end
   end, false)
   return self
 end
 
 function Session:emit(name, data)
+  if self.history_enabled then
+    if name == 'FileOpened' then
+      local restoring = self.restoring_visit
+      require('tatara.history').finish(self)
+      if restoring then
+        data = self:context()
+      end
+    elseif name == 'Ready' or name == 'Refreshed' then
+      require('tatara.history').save(self)
+    end
+  end
   api.nvim_exec_autocmds('User', { pattern = 'Tatara' .. name, modeline = false, data = data or {} })
   require('tatara.chrome').refresh(self, true)
 end
@@ -474,12 +695,16 @@ function Session:context()
     column = source and source.offset and math.max(0, cursor[2] - source.offset) or cursor[2],
     reviewable = source ~= nil and source.reviewable ~= false,
     workspace = self.workspace,
+    cache_state = self.cache_state,
+    comment_key = (require('tatara.conversations').focused(self) or {}).key,
     view = self.mode,
+    review_progress = self:review_progress(),
     selection = self.mode == 'list' and {
       query = self.forge_query or '',
       kind = self.list_kind,
       preview = self.preview_selected,
       count = #(self.items or {}),
+      cache_state = self.list_cache_state,
       loading = self.list_request ~= nil and self.rpc.pending[self.list_request] ~= nil,
     } or nil,
   }
@@ -489,6 +714,9 @@ function Session:call(method, params, done, owned, on_error)
     return
   end
   params = vim.deepcopy(params or {})
+  if method == 'file' and params.graphLimit == nil then
+    params.graphLimit = C.get().diff.graph_limit
+  end
   if owned ~= false and self.detail then
     if
       (params.head and params.head ~= self:revision().head)
@@ -509,17 +737,18 @@ function Session:call(method, params, done, owned, on_error)
   local merge_base = self.detail and self:revision().mergeBase
   local number = self.detail and self.detail.item.id.number
   local request_id
-  self.status = t(({
-    open = self.opts.local_base and 'Loading local changes' or 'Loading pull request',
-    file = 'Preparing immutable files',
-    pulls = 'Loading…',
-    inspect = 'Loading details…',
-    ['search.content'] = 'Finding…',
-    ['search.files'] = 'Finding…',
-    ['review.preview'] = 'Preview',
-    ['draft.add'] = 'Saving draft…',
-    ['write.confirm'] = 'Submitting…',
-  })[method] or 'Loading…')
+  if method ~= 'open.check' and method ~= 'pulls.check' then
+    self.status = t(({
+      open = self.opts.local_base and 'Loading local changes' or 'Loading pull request',
+      file = 'Preparing immutable files',
+      pulls = 'Loading…',
+      ['search.content'] = 'Finding…',
+      ['search.files'] = 'Finding…',
+      ['review.preview'] = 'Preview',
+      ['draft.add'] = 'Saving draft…',
+      ['write.confirm'] = 'Submitting…',
+    })[method] or 'Loading…')
+  end
   request_id = self.rpc:request(method, params, function(value, err)
     if self.closed or not api.nvim_tabpage_is_valid(self.tab) then
       return
@@ -591,7 +820,9 @@ function Session:cancel(id)
   self:finish_progress(id, 'cancel')
 end
 function Session:cancel_files()
+  require('tatara.conversations').clear_focus(self)
   self.file_generation = self.file_generation + 1
+  self.pending_file_view = nil
   self:cancel(self.file_request)
   self.file_request = nil
   for _, id in ipairs(self.file_requests) do
@@ -602,12 +833,47 @@ function Session:cancel_files()
     self.cancel_prepare()
     self.cancel_prepare = nil
   end
+  if self.cancel_source_action then
+    self.cancel_source_action()
+  end
   return self.file_generation
+end
+function Session:present_file_view(generation, render)
+  if self.closed or generation ~= self.file_generation or not api.nvim_tabpage_is_valid(self.tab) then
+    return
+  end
+  if api.nvim_get_current_tabpage() ~= self.tab then
+    self.pending_file_view = { generation = generation, render = render }
+    return
+  end
+  render()
+end
+function Session:install_comment_maps(buf)
+  local conversations = require('tatara.conversations')
+  for action, direction in pairs({ comment_down = 1, comment_up = -1 }) do
+    self:map(buf, 'n', action, function()
+      local focus = self.comment_focus
+      conversations.step(self, direction)
+      if self.comment_focus ~= focus then
+        require('tatara.chrome').refresh(self, false)
+      end
+    end)
+  end
 end
 function Session:map(buf, mode, action, callback)
   local key = C.get().keymaps[action]
   if not key or key == false then
     return
+  end
+  local maps = self.owned_maps[buf]
+  if not maps then
+    maps = { suspended = buf == api.nvim_get_current_buf() and not self:owns_window(api.nvim_get_current_win()) }
+    self.owned_maps[buf] = maps
+  end
+  for _, map in ipairs(maps) do
+    if map.mode == mode and map.key == key then
+      return
+    end
   end
   local existing = api.nvim_buf_call(buf, function()
     return vim.fn.maparg(key, mode, false, true)
@@ -615,24 +881,49 @@ function Session:map(buf, mode, action, callback)
   if existing.buffer == 1 then
     return
   end
-  vim.keymap.set(mode, key, callback, { buffer = buf, desc = 'Tatara: ' .. action, silent = true })
-  self.owned_maps[#self.owned_maps + 1] = { buf = buf, mode = mode, key = key, desc = 'Tatara: ' .. action }
+  local map = { mode = mode, key = key, desc = 'Tatara: ' .. action, callback = callback }
+  maps[#maps + 1] = map
+  if not maps.suspended then
+    vim.keymap.set(mode, key, callback, { buffer = buf, desc = map.desc, silent = true })
+  end
+end
+function Session:reconcile_mappings(win, buf)
+  local maps = self.owned_maps[buf]
+  local suspended = not self:owns_window(win)
+  if not maps or maps.suspended == suspended then
+    return
+  end
+  maps.suspended = suspended
+  for _, map in ipairs(maps) do
+    local current = vim.fn.maparg(map.key, map.mode, false, true)
+    if suspended and current.buffer == 1 and current.callback == map.callback then
+      vim.keymap.del(map.mode, map.key, { buffer = buf })
+    elseif not suspended and current.buffer ~= 1 then
+      vim.keymap.set(map.mode, map.key, map.callback, { buffer = buf, desc = map.desc, silent = true })
+    end
+  end
 end
 function Session:common_maps(buf)
-  if buf == self.files_buf or buf == self.summary_buf then
-    for action, command in pairs({
-      page_down = '<C-f>',
-      page_up = '<C-b>',
-      half_page_down = '<C-d>',
-      half_page_up = '<C-u>',
-    }) do
+  local in_files = buf == self.files_buf
+  if in_files or buf == self.summary_buf or buf == self.list_buf then
+    local paging = {
+      page_down = in_files and '<C-d>' or '<C-f>',
+      page_up = in_files and '<C-u>' or '<C-b>',
+    }
+    if not in_files then
+      paging.half_page_down = '<C-d>'
+      paging.half_page_up = '<C-u>'
+    end
+    for action, command in pairs(paging) do
       self:map(buf, 'n', action, function()
         if not valid(self.right_win) then
           return
         end
-        local count = vim.v.count1
+        -- An implicit 1 would change the target window's 'scroll' to one line.
+        local count = vim.v.count
+        local keys = (count > 0 and tostring(count) or '') .. vim.keycode(command)
         api.nvim_win_call(self.right_win, function()
-          vim.cmd('normal! ' .. count .. vim.keycode(command))
+          vim.cmd('normal! ' .. keys)
         end)
         local windows = { self.left_win, self.right_win }
         if (self.mode == 'combined' or self.mode == 'unified') and self.projection_paired then
@@ -694,7 +985,7 @@ function Session:common_maps(buf)
       self:notifications()
     end,
     pick = function()
-      self:list({ quick = true })
+      self:list({ quick = true, kind = 'pullRequest' })
     end,
     overview = function()
       self:overview()
@@ -760,7 +1051,6 @@ function Session:common_maps(buf)
     end,
   }
   if self.opts.local_base then
-    actions.pick = nil
     actions.checks = nil
     actions.browser = nil
     actions.filters = nil
@@ -785,7 +1075,11 @@ function Session:common_maps(buf)
     self:comments(true)
   end)
   self:map(buf, 'n', 'refresh', function()
-    self:refresh()
+    if self.mode == 'list' and buf == self.list_buf then
+      self:list({ fresh = true })
+    elseif not self:inline_comment_action('r') then
+      self:refresh()
+    end
   end)
   self:map(buf, 'n', 'grep', function()
     self:grep()
@@ -795,6 +1089,7 @@ function Session:source_buffer(path, side, result)
   local buf
   local materialized = side == 'RIGHT' and result.workspace or result.baseWorkspace
   if not null(materialized) and not (side == 'RIGHT' and result.status == 'removed') then
+    require('tatara.worktree_leases').retain(materialized)
     local filename = materialized.path
     buf = vim.fn.bufadd(filename)
     local modeline = vim.bo[buf].modeline
@@ -831,6 +1126,7 @@ function Session:source_buffer(path, side, result)
   vim.bo[buf].modifiable = false
   vim.b[buf].tatara = { session = self.id, path = path, side = side, head = result.head, merge_base = result.mergeBase }
   self:common_maps(buf)
+  self:install_comment_maps(buf)
   self:map(buf, 'n', 'comment', function()
     self:comment()
   end)
@@ -838,11 +1134,227 @@ function Session:source_buffer(path, side, result)
     self:comment({ visual = true })
   end)
   self:map(buf, 'n', 'open', function()
-    self:comments(true)
+    if not self:inline_comment_action() then
+      self:comments(true)
+    end
   end)
   return buf
 end
-function Session:open_file(path, target)
+function Session:visit_lsp_location(item, buf, source, origin, result, destination)
+  local filename = vim.fs.normalize(item.filename)
+  local same_file = filename == vim.fs.normalize(api.nvim_buf_get_name(buf))
+  local workspace = result and (source.side == 'LEFT' and result.baseWorkspace or result.workspace)
+  local prefix = not null(workspace) and vim.fs.normalize(workspace.root) .. '/' or nil
+  local within_workspace = prefix and vim.startswith(filename, prefix)
+  if destination then
+    if within_workspace then
+      local target = vim.fn.bufadd(filename)
+      local modeline = vim.bo[target].modeline
+      if vim.bo[target].modified then
+        C.notify(t('The source buffer has unsaved changes.'), vim.log.levels.WARN)
+        return
+      end
+      vim.bo[target].modeline = false
+      vim.fn.bufload(target)
+      self:adopt_source(target, result)
+      local saved = self.saved_options[target]
+      if saved and saved.modeline == nil then
+        saved.modeline = modeline
+      end
+    end
+    local position = { line = item.lnum - 1, character = math.max(0, item.col - 1) }
+    api.nvim_win_call(destination, function()
+      vim.lsp.util.show_document({
+        uri = vim.uri_from_fname(item.filename),
+        range = { start = position, ['end'] = position },
+      }, 'utf-8', { focus = true, reuse_win = false })
+    end)
+    return
+  end
+  local path = same_file and source.path or nil
+  if not path and within_workspace then
+    local relative = filename:sub(#prefix + 1)
+    for _, file in ipairs(self.detail.files) do
+      local name = source.side == 'LEFT' and not null(file.previousPath) and file.previousPath or file.path
+      if relative == name then
+        path = file.path
+        break
+      end
+    end
+  end
+  local column = math.max(0, item.col - 1)
+  if Diff.document(origin.buf) and path then
+    for _, win in ipairs({ origin.win, self.right_win, self.left_win }) do
+      local doc = valid(win) and Diff.document(api.nvim_win_get_buf(win))
+      if doc and doc.head == origin.head and doc.merge_base == origin.merge_base then
+        for row, location in pairs(doc.locations) do
+          local alternate = location.alternate
+          if
+            location.path == path
+            and ((location.side == source.side and location.line == item.lnum) or (alternate and alternate.side == source.side and alternate.line == item.lnum))
+            and (not location.preview_bytes or column <= location.preview_bytes)
+          then
+            Navigation.mark_panes(self)
+            api.nvim_set_current_win(win)
+            api.nvim_win_set_cursor(win, { row, location.offset + column })
+            return
+          end
+        end
+      end
+    end
+    self:open_file(path, { line = item.lnum, column = column, side = source.side, native = true })
+    return
+  elseif same_file then
+    Navigation.mark(self, origin.win)
+    api.nvim_win_set_cursor(origin.win, { item.lnum, column })
+    vim.cmd('normal! zv')
+    return
+  end
+  self.current_result = result or self.current_result
+  Navigation.mark(self, origin.win)
+  local external_win
+  if not within_workspace then
+    vim.cmd.split()
+    external_win = api.nvim_get_current_win()
+  end
+  local position = { line = item.lnum - 1, character = column }
+  local opened = vim.lsp.util.show_document({
+    uri = vim.uri_from_fname(item.filename),
+    range = { start = position, ['end'] = position },
+  }, 'utf-8', { focus = true, reuse_win = false })
+  if external_win and opened then
+    self.external_navigation = self.external_navigation or {}
+    self.external_navigation[external_win] = {
+      origin = origin,
+      buf = api.nvim_get_current_buf(),
+      view = vim.fn.winsaveview(),
+    }
+  elseif valid(external_win) then
+    api.nvim_win_close(external_win, false)
+  end
+end
+
+function Session:request_source_action(action, buf, position, origin, result)
+  if action == 'hover' then
+    require('tatara.source_lsp').hover(self, buf, position, origin)
+    return
+  end
+  local locations = require('tatara.references')
+  local query = action == 'definition' and locations.definition or locations.find
+  query(self, buf, position, origin, function(item, destination)
+    self:visit_lsp_location(item, buf, position, origin, result, destination)
+  end)
+end
+
+function Session:query_source(action)
+  if self.opening or not self.detail or not self:owns_window(api.nvim_get_current_win()) then
+    return false
+  end
+  local origin = {
+    win = api.nvim_get_current_win(),
+    buf = api.nvim_get_current_buf(),
+    cursor = api.nvim_win_get_cursor(0),
+    generation = self.file_generation,
+    head = self:revision().head,
+    merge_base = self:revision().mergeBase,
+  }
+  local source = self:source_at_cursor()
+  if
+    not source
+    or source.session ~= self.id
+    or source.head ~= origin.head
+    or source.merge_base ~= origin.merge_base
+  then
+    return false
+  end
+  local position = {
+    path = source.path,
+    side = source.side,
+    line = source.line or origin.cursor[1],
+    column = math.max(0, origin.cursor[2] - (source.offset or 0)),
+  }
+  if Diff.document(origin.buf) then
+    position.query = { origin = origin, action = action }
+    self:open_file(source.path, position)
+  elseif action == 'references' and vim.bo[origin.buf].buftype == '' then
+    self:request_source_action(action, origin.buf, position, origin, self.current_result)
+  else
+    return false
+  end
+  return true
+end
+function Session:find_references()
+  return self:query_source('references')
+end
+function Session:offer_graph_limit(results, generation)
+  local config = C.get().diff
+  if config.engine ~= 'difftastic' or config.graph_limit == 'max' then
+    return
+  end
+  local choices = { { label = t('Keep line diff') } }
+  for _, result in ipairs(results) do
+    if Diff.line_diff_reason(result) == 'Text (exceeded DFT_GRAPH_LIMIT)' then
+      choices[#choices + 1] = { path = result.path, label = t('Retry with maximum') .. ' · ' .. result.path }
+    end
+  end
+  if #choices == 1 then
+    return
+  end
+  local origin = api.nvim_get_current_win()
+  local function owned()
+    return not self.closed
+      and not self.form
+      and not self.writing
+      and generation == self.file_generation
+      and api.nvim_get_current_tabpage() == self.tab
+      and config == C.get().diff
+  end
+  vim.schedule(function()
+    if not owned() or api.nvim_get_current_win() ~= origin or vim.fn.mode() ~= 'n' then
+      return
+    end
+    self:select(choices, {
+      kind = 'tatara.graph_limit',
+      prompt = t('Graph limit reached. Use the maximum for this comparison?'),
+      format_item = function(choice)
+        return choice.label
+      end,
+    }, function(choice)
+      if not choice or not choice.path or not owned() then
+        return
+      end
+      local source = self:source_at_cursor()
+      local ctx = self:context()
+      local target = source
+        and ctx.path == choice.path
+        and {
+          side = ctx.side,
+          line = ctx.line,
+          column = ctx.column,
+          native = ctx.view == 'diff',
+          record_jump = ctx.view == 'combined',
+        }
+      self:open_file(choice.path, target or nil, 'max')
+    end)
+  end)
+end
+function Session:show_unchanged_source(win)
+  for _, target in pairs({ left = self.left_win, right = self.right_win }) do
+    if valid(target) then
+      api.nvim_win_call(target, function()
+        vim.cmd.diffoff()
+      end)
+    end
+  end
+  vim.wo[win].winbar = ' %f'
+  local other = win == self.left_win and self.right_win or self.left_win
+  if valid(other) then
+    self:close_content_window(other, false)
+  end
+  self.right_win, self.left_win, self.mode = win, nil, 'source'
+end
+
+function Session:open_file(path, target, graph_limit)
   if not self.detail then
     return
   end
@@ -850,184 +1362,298 @@ function Session:open_file(path, target)
     C.notify(t('Loading…'))
     return
   end
-  if self.form then
+  local destination = target and target.destination
+  if self.form and not destination then
     require('tatara.forms').close(self, false)
   end
   local origin = api.nvim_get_current_win()
+  if self.comment_focus and origin == self.comment_focus.reader then
+    origin = self.comment_focus.win
+  end
   local generation = self:cancel_files()
-  self.file_request = self:call('file', { path = path, checkout = self.opts.materialize ~= false }, function(result)
-    if generation ~= self.file_generation then
-      return
+  local previous_buf = destination and valid(destination) and api.nvim_win_get_buf(destination)
+  local function destination_ready()
+    if
+      not previous_buf
+      or not valid(destination)
+      or self:owns_window(destination)
+      or api.nvim_get_current_win() ~= destination
+    then
+      return false
     end
-    if result.binary then
-      self:project({ result }, false)
-      self:emit('FileOpened', self:context())
-      return
+    local buf = api.nvim_win_get_buf(destination)
+    if vim.bo[buf].modified then
+      return false
     end
-    local completed = false
-    local function show(err)
-      if completed then
+    return buf == previous_buf
+      or (
+        api.nvim_buf_get_name(buf) == ''
+        and api.nvim_buf_line_count(buf) == 1
+        and api.nvim_buf_get_lines(buf, 0, 1, false)[1] == ''
+      )
+  end
+  self.file_request = self:call(
+    'file',
+    {
+      path = path,
+      checkout = self.opts.materialize ~= false,
+      graphLimit = graph_limit,
+      resumeSource = target
+        and target.visit_source
+        and { path = target.visit_source.path, side = target.visit_source.side },
+    },
+    function(result)
+      if generation ~= self.file_generation then
         return
       end
-      completed = true
-      self.cancel_prepare = nil
-      if self.closed or generation ~= self.file_generation or api.nvim_get_current_tabpage() ~= self.tab then
-        return
-      end
-      if err then
-        C.notify(tostring(err), vim.log.levels.ERROR)
-        return
-      end
-      self.applying_file = true
-      local ok, message = pcall(function()
-        local right = self:source_buffer(path, 'RIGHT', result)
-        local left = self:source_buffer(path, 'LEFT', result)
-        if not valid(self.left_win) then
-          self.left_win = api.nvim_open_win(left, false, { split = 'left', win = self.right_win })
+      if result.binary then
+        if destination then
+          if destination_ready() then
+            local buf = api.nvim_create_buf(false, true)
+            replace(buf, { path, '', t('Binary file') })
+            api.nvim_win_set_buf(destination, buf)
+          end
+          return
         end
-        if not target or target.record_jump ~= false then
+        self:present_file_view(generation, function()
+          self:project({ result }, false, nil, api.nvim_get_current_win() == origin)
+          self:emit('FileOpened', self:context())
+        end)
+        return
+      end
+      local completed = false
+      local function present(err)
+        if err then
+          C.notify(tostring(err), vim.log.levels.ERROR)
+          return
+        end
+        if destination then
+          if not destination_ready() then
+            return
+          end
+          local initial = not null(result.initial) and result.initial or { line = 1, side = 'RIGHT' }
+          local location = target.line and target or initial
+          local buf = self:source_buffer(path, location.side, result)
+          local line = api.nvim_buf_get_lines(buf, location.line - 1, location.line, false)[1]
+          if not line then
+            C.notify(t('Choose a source position.'), vim.log.levels.WARN)
+            return
+          end
+          local column = location.column or 0
+          if location.encoding == 'utf-16' then
+            column = vim.str_byteindex(line, 'utf-16', column, true)
+          end
+          api.nvim_win_set_buf(destination, buf)
+          api.nvim_win_set_cursor(destination, { location.line, column })
+          return
+        end
+        self.applying_file = true
+        local ok, message = pcall(function()
+          if target and target.visit_source and not null(result.resumedPath) then
+            local position = target.visit_source
+            local win = self.right_win
+            local buf = vim.fn.bufadd(result.resumedPath)
+            assert(not vim.bo[buf].modified, 'The immutable review buffer has unsaved changes: ' .. result.resumedPath)
+            local modeline = vim.bo[buf].modeline
+            vim.bo[buf].modeline = false
+            vim.fn.bufload(buf)
+            local source = assert(
+              review_source(self, buf, self:adopt_source(buf, result)),
+              'The saved source is outside the immutable review checkout'
+            )
+            if self.saved_options[buf].modeline == nil then
+              self.saved_options[buf].modeline = modeline
+            end
+            local workspace = position.side == 'LEFT' and result.baseWorkspace or result.workspace
+            require('tatara.worktree_leases').retain(workspace)
+            self.current_result = result
+            self.path, self.workspace = source.path, workspace.root
+            api.nvim_win_set_buf(win, buf)
+            self:show_unchanged_source(win)
+            local line = math.min(position.line, api.nvim_buf_line_count(buf))
+            local text = api.nvim_buf_get_lines(buf, line - 1, line, false)[1]
+            api.nvim_win_set_cursor(win, { line, math.min(position.column, #text) })
+            self:emit('FileOpened', self:context())
+            return
+          end
+          if target and target.query then
+            local query = target.query
+            query.origin.generation = generation
+            if require('tatara.source_lsp').owns_position(self, query.origin) then
+              local buf = self:source_buffer(path, target.side, result)
+              self:request_source_action(query.action, buf, target, query.origin, result)
+            end
+            return
+          end
+          local right = self:source_buffer(path, 'RIGHT', result)
+          local left = self:source_buffer(path, 'LEFT', result)
+          if not valid(self.left_win) then
+            self.left_win = api.nvim_open_win(left, false, { split = 'left', win = self.right_win })
+          end
+          if not target or target.record_jump ~= false then
+            Navigation.mark_panes(self)
+          end
           for _, win in pairs({ self.left_win, self.right_win }) do
+            for option, value in pairs(self.source_options) do
+              vim.wo[win][option] = value
+            end
+            -- Structural signs need a stable gutter on both sides. Preserve explicit
+            -- user choices (including no/number/multiple columns), reserving only the
+            -- default automatic column in these owned review windows.
+            if self.source_options.signcolumn == 'auto' then
+              vim.wo[win].signcolumn = 'yes:1'
+            end
+          end
+          api.nvim_win_set_buf(self.left_win, left)
+          api.nvim_win_set_buf(self.right_win, right)
+          self.source_has_long_lines = Diff.has_long_lines(result.before) or Diff.has_long_lines(result.after)
+          for win, side in pairs({ [self.left_win] = 'LEFT', [self.right_win] = 'RIGHT' }) do
             api.nvim_win_call(win, function()
-              vim.cmd("normal! m'")
+              local workspace = side == 'LEFT' and result.baseWorkspace or result.workspace
+              if not null(workspace) then
+                vim.cmd.lcd({ args = { workspace.root } })
+              end
+              if C.get().diff.engine == 'native' then
+                vim.cmd.diffthis()
+              else
+                vim.cmd.diffoff()
+              end
+            end)
+            if C.get().diff.engine == 'native' then
+              vim.wo[win].foldmethod = 'diff'
+            end
+            vim.wo[win].wrap = self.wrap and not self.source_has_long_lines
+            local label = side == 'LEFT' and not null(result.previousPath) and result.previousPath or path
+            vim.wo[win].winbar = ' ' .. label:gsub('%%', '%%%%') .. ' · ' .. side .. ' · ' .. result.head:sub(1, 8)
+          end
+          self:layout()
+          self.path = path
+          self.workspace = not null(result.workspace) and result.workspace.root or nil
+          local initial = not null(result.initial) and result.initial or { line = 1, side = 'RIGHT' }
+          local location = target and (target.line or target.side or target.column) and target or initial
+          local win = location.side == 'LEFT' and self.left_win or self.right_win
+          local focus = api.nvim_get_current_win() == origin
+          if focus then
+            api.nvim_set_current_win(win)
+          end
+          local buf = api.nvim_win_get_buf(win)
+          local line = location.line or 1
+          assert(
+            line >= 1 and line <= api.nvim_buf_line_count(buf),
+            'The requested source line is not present in this revision'
+          )
+          local column = location.column or 0
+          local source_line = api.nvim_buf_get_lines(buf, line - 1, line, false)[1]
+          if location.encoding == 'utf-16' then
+            column = vim.str_byteindex(source_line, 'utf-16', column, true)
+          end
+          assert(column >= 0 and column <= #source_line, 'The requested source column is invalid')
+          api.nvim_win_set_cursor(win, { line, column })
+          api.nvim_win_call(win, function()
+            vim.cmd('normal! zvzz')
+          end)
+          local previous_mode = self.mode
+          self.mode = 'diff'
+          self.last_diff_mode = self.mode
+          if C.get().diff.engine == 'difftastic' then
+            Diff.apply(result, { LEFT = left, RIGHT = right }, { self.left_win, self.right_win })
+            vim.schedule(function()
+              if
+                not self.closed
+                and generation == self.file_generation
+                and self.mode == 'diff'
+                and valid(self.left_win)
+                and valid(self.right_win)
+                and api.nvim_win_get_buf(self.right_win) == right
+              then
+                for _, w in ipairs({ self.left_win, self.right_win }) do
+                  Diff.configure_folds(w)
+                end
+                Diff.reflow({ LEFT = left, RIGHT = right }, { self.left_win, self.right_win })
+              end
             end)
           end
-        end
-        for _, win in pairs({ self.left_win, self.right_win }) do
-          for option, value in pairs(self.source_options) do
-            vim.wo[win][option] = value
+          self.search_target = target and target.ranges and vim.tbl_extend('force', { path = path }, target) or nil
+          self:paint_annotations(result, { LEFT = left, RIGHT = right })
+          if target and target.jump_view then
+            api.nvim_win_call(win, function()
+              vim.fn.winrestview(target.jump_view)
+            end)
           end
-          -- Structural signs need a stable gutter on both sides. Preserve explicit
-          -- user choices (including no/number/multiple columns), reserving only the
-          -- default automatic column in these owned review windows.
-          if self.source_options.signcolumn == 'auto' then
-            vim.wo[win].signcolumn = 'yes:1'
-          end
-        end
-        api.nvim_win_set_buf(self.left_win, left)
-        api.nvim_win_set_buf(self.right_win, right)
-        self.source_has_long_lines = Diff.has_long_lines(result.before) or Diff.has_long_lines(result.after)
-        for win, side in pairs({ [self.left_win] = 'LEFT', [self.right_win] = 'RIGHT' }) do
-          api.nvim_win_call(win, function()
-            local workspace = side == 'LEFT' and result.baseWorkspace or result.workspace
-            if not null(workspace) then
-              vim.cmd.lcd({ args = { workspace.root } })
+          if
+            self.narrow
+            and not (target and target.native)
+            and column <= (Diff.preview_end(source_line) or math.huge)
+          then
+            if previous_mode == 'combined' or previous_mode == 'unified' then
+              Navigation.keep_projection(self)
             end
-            if C.get().diff.engine == 'native' then
-              vim.cmd.diffthis()
-            else
-              vim.cmd.diffoff()
-            end
-          end)
-          if C.get().diff.engine == 'native' then
-            vim.wo[win].foldmethod = 'diff'
+            self:project({ result }, false, location, focus)
           end
-          vim.wo[win].wrap = self.wrap and not self.source_has_long_lines
-          local label = side == 'LEFT' and not null(result.previousPath) and result.previousPath or path
-          vim.wo[win].winbar = ' ' .. label:gsub('%%', '%%%%') .. ' · ' .. side .. ' · ' .. result.head:sub(1, 8)
-        end
-        self:layout()
-        self.path = path
-        self.workspace = not null(result.workspace) and result.workspace.root or nil
-        local initial = not null(result.initial) and result.initial or { line = 1, side = 'RIGHT' }
-        local location = target or initial
-        local win = location.side == 'LEFT' and self.left_win or self.right_win
-        local focus = api.nvim_get_current_win() == origin
-        if focus then
-          api.nvim_set_current_win(win)
-        end
-        local buf = api.nvim_win_get_buf(win)
-        local line = location.line or 1
-        assert(
-          line >= 1 and line <= api.nvim_buf_line_count(buf),
-          'The requested source line is not present in this revision'
-        )
-        local column = location.column or 0
-        local source_line = api.nvim_buf_get_lines(buf, line - 1, line, false)[1]
-        if location.encoding == 'utf-16' then
-          column = vim.str_byteindex(source_line, 'utf-16', column, true)
-        end
-        assert(column >= 0 and column <= #source_line, 'The requested source column is invalid')
-        api.nvim_win_set_cursor(win, { line, column })
-        api.nvim_win_call(win, function()
-          vim.cmd('normal! zvzz')
+          if target and target.search_list then
+            require('tatara.search_results').sync(self, target.search_list)
+          end
+          self:emit('FileOpened', self:context())
+          if focus and graph_limit ~= 'max' then
+            self:offer_graph_limit({ result }, generation)
+          end
         end)
-        self.mode = 'diff'
-        if C.get().diff.engine == 'difftastic' then
-          Diff.apply(result, { LEFT = left, RIGHT = right }, { self.left_win, self.right_win })
-          vim.schedule(function()
-            if
-              not self.closed
-              and generation == self.file_generation
-              and self.mode == 'diff'
-              and valid(self.left_win)
-              and valid(self.right_win)
-              and api.nvim_win_get_buf(self.right_win) == right
-            then
-              for _, w in ipairs({ self.left_win, self.right_win }) do
-                Diff.configure_folds(w)
-              end
-              Diff.reflow({ LEFT = left, RIGHT = right }, { self.left_win, self.right_win })
-            end
+        self.applying_file = false
+        if not ok then
+          self.restoring_visit = nil
+          C.notify(message, vim.log.levels.ERROR)
+        end
+      end
+      local function show(err)
+        if completed or self.closed or generation ~= self.file_generation then
+          return
+        end
+        completed = true
+        self.cancel_prepare = nil
+        if destination then
+          present(err)
+        else
+          self:present_file_view(generation, function()
+            present(err)
           end)
         end
-        self.search_target = target and target.ranges and vim.tbl_extend('force', { path = path }, target) or nil
-        self:paint_annotations(result, { LEFT = left, RIGHT = right })
-        if
-          self.narrow
-          and not (target and target.native)
-          and column <= (Diff.preview_end(source_line) or math.huge)
-        then
-          self:project({ result }, false, location, focus)
+      end
+      local context = {
+        repository = self.repository,
+        number = self.detail.item.id.number,
+        path = path,
+        workspace = not null(result.workspace) and result.workspace.root or nil,
+        source = not null(result.workspace) and result.workspace.source or nil,
+        base_workspace = not null(result.baseWorkspace) and result.baseWorkspace.root or nil,
+        head = result.head,
+        merge_base = result.mergeBase,
+      }
+      self:emit('WorkspaceReady', context)
+      local hook = C.get().prepare
+      local key = tostring(context.workspace) .. ':' .. tostring(context.base_workspace) .. ':' .. tostring(hook)
+      if hook and context.workspace and not self.prepared_workspaces[key] then
+        local ok, cancel = pcall(hook, context, function(err)
+          if not err and not self.closed and generation == self.file_generation then
+            self.prepared_workspaces[key] = true
+          end
+          show(err)
+        end)
+        if not ok then
+          show(cancel)
+        elseif not completed and type(cancel) == 'function' then
+          self.cancel_prepare = cancel
         end
-        self:emit('FileOpened', self:context())
-        if target and target.source_action then
-          vim.schedule(function()
-            if
-              not self.closed
-              and generation == self.file_generation
-              and valid(win)
-              and api.nvim_get_current_win() == win
-              and api.nvim_win_get_buf(win) == buf
-            then
-              api.nvim_feedkeys(vim.keycode(target.source_action), 'm', false)
-            end
-          end)
-        end
-      end)
-      self.applying_file = false
-      if not ok then
-        C.notify(message, vim.log.levels.ERROR)
+      else
+        show()
+      end
+    end,
+    true,
+    function()
+      if self.restoring_visit and self.restoring_visit.generation == generation then
+        self.restoring_visit = nil
       end
     end
-    local context = {
-      repository = self.repository,
-      number = self.detail.item.id.number,
-      path = path,
-      workspace = not null(result.workspace) and result.workspace.root or nil,
-      source = not null(result.workspace) and result.workspace.source or nil,
-      base_workspace = not null(result.baseWorkspace) and result.baseWorkspace.root or nil,
-      head = result.head,
-      merge_base = result.mergeBase,
-    }
-    self:emit('WorkspaceReady', context)
-    local hook = C.get().prepare
-    local key = tostring(context.workspace) .. ':' .. tostring(context.base_workspace) .. ':' .. tostring(hook)
-    if hook and context.workspace and not self.prepared_workspaces[key] then
-      local ok, cancel = pcall(hook, context, function(err)
-        if not err and not self.closed and generation == self.file_generation then
-          self.prepared_workspaces[key] = true
-        end
-        show(err)
-      end)
-      if not ok then
-        show(cancel)
-      elseif not completed and type(cancel) == 'function' then
-        self.cancel_prepare = cancel
-      end
-    else
-      show()
-    end
-  end)
+  )
 end
 function Session:paint_annotations(result, buffers)
   for _, buf in pairs(buffers) do
@@ -1058,6 +1684,10 @@ function Session:paint_annotations(result, buffers)
   self.current_result, self.current_buffers = result, buffers
 end
 function Session:float(lines, title, editable, save, draft_key, placement)
+  if editable then
+    -- Pending diff reads cannot replace the source beneath a new composer.
+    self:cancel_files()
+  end
   local cache_key = editable
       and ((self.detail and (self:revision().head .. ':' .. self.detail.item.id.number) or '') .. ':' .. (draft_key or title))
     or nil
@@ -1078,9 +1708,6 @@ function Session:float(lines, title, editable, save, draft_key, placement)
   end
   if placement then
     vim.b[buf].tatara_dialog = { title = title, hints = placement.footer or '' }
-    if placement.context then
-      vim.wo[win].winbar = ' ' .. placement.context:gsub('%%', '%%%%')
-    end
   end
   close = function(saved)
     if closing then
@@ -1118,9 +1745,8 @@ function Session:float(lines, title, editable, save, draft_key, placement)
       api.nvim_buf_delete(buf, { force = true })
     end
   end
-  vim.keymap.set('n', '<Esc>', close, { buffer = buf, desc = 'Tatara: close dialog' })
-  if not editable then
-    vim.keymap.set('n', 'q', close, { buffer = buf, desc = 'Tatara: close dialog' })
+  for _, key in ipairs({ '<Esc>', 'q' }) do
+    vim.keymap.set('n', key, close, { buffer = buf, desc = 'Tatara: close dialog' })
   end
   if editable then
     vim.bo[buf].modifiable = true
@@ -1228,7 +1854,7 @@ function Session:preview(value, on_back)
   end
   vim.list_extend(
     lines,
-    { '', t('This will be posted to GitHub.'), '<CR> · ' .. t('Confirm') .. '   Esc · ' .. t('Back') }
+    { '', t('This will be posted to GitHub.'), '<CR> · ' .. t('Confirm') .. '   Esc/q · ' .. t('Back') }
   )
   local buf, _, close = require('tatara.forms').preview(
     self,
@@ -1443,7 +2069,7 @@ function Session:comment(opts)
       footer = ':write · '
         .. t('Add comment to review')
         .. (self.opts.local_base and '' or ('   <LocalLeader>p · ' .. t('Post comment')))
-        .. '   Esc · '
+        .. '   Esc/q · '
         .. t('Back'),
     }
   )
@@ -1472,12 +2098,17 @@ function Session:close()
   if self.closed then
     return
   end
+  local owned_windows, personal_windows = {}, 0
   if api.nvim_tabpage_is_valid(self.tab) then
     for _, win in ipairs(api.nvim_tabpage_list_wins(self.tab)) do
-      local buf = api.nvim_win_get_buf(win)
-      if vim.bo[buf].modified then
-        C.notify('Finish or close modified review buffers before closing this review.', vim.log.levels.WARN)
-        return
+      if self:owns_window(win) then
+        if vim.bo[api.nvim_win_get_buf(win)].modified then
+          C.notify('Finish or close modified review buffers before closing this review.', vim.log.levels.WARN)
+          return
+        end
+        owned_windows[#owned_windows + 1] = win
+      elseif api.nvim_win_get_config(win).relative == '' then
+        personal_windows = personal_windows + 1
       end
     end
   end
@@ -1489,7 +2120,13 @@ function Session:close()
     end
     return
   end
+  require('tatara.history').save(self)
   self.closed = true
+  self.pending_file_view = nil
+  if self.cancel_source_action then
+    self.cancel_source_action()
+  end
+  require('tatara.conversations').clear_focus(self)
   for id in pairs(self.progress_ids) do
     self:finish_progress(id, 'cancel')
   end
@@ -1504,14 +2141,17 @@ function Session:close()
     Diff.clear(buf)
     Diff.forget(buf)
   end
-  for _, map in ipairs(self.owned_maps) do
-    if api.nvim_buf_is_valid(map.buf) then
-      local entry = api.nvim_buf_call(map.buf, function()
-        return vim.fn.maparg(map.key, map.mode, false, true)
+  for _, pair in ipairs(self.projection_jumps or {}) do
+    for _, buf in pairs(pair.buffers) do
+      Diff.clear(buf)
+      Diff.forget(buf)
+    end
+  end
+  for buf in pairs(self.owned_maps) do
+    if api.nvim_buf_is_valid(buf) then
+      api.nvim_buf_call(buf, function()
+        self:reconcile_mappings(nil, buf)
       end)
-      if entry.desc == map.desc then
-        pcall(vim.keymap.del, map.mode, map.key, { buffer = map.buf })
-      end
     end
   end
   for buf, saved in pairs(self.saved_options) do
@@ -1529,9 +2169,17 @@ function Session:close()
       vim.b[buf].tatara = saved.value
     end
   end
-  if api.nvim_tabpage_is_valid(self.tab) and #api.nvim_list_tabpages() > 1 then
-    api.nvim_set_current_tabpage(self.tab)
-    vim.cmd.tabclose()
+  if api.nvim_tabpage_is_valid(self.tab) then
+    if personal_windows > 0 then
+      for _, win in ipairs(owned_windows) do
+        if valid(win) then
+          api.nvim_win_close(win, false)
+        end
+      end
+    elseif #api.nvim_list_tabpages() > 1 then
+      api.nvim_set_current_tabpage(self.tab)
+      vim.cmd.tabclose()
+    end
   end
   pcall(api.nvim_del_augroup_by_id, self.group)
   local prefix = 'tatara://' .. self.id .. '/'

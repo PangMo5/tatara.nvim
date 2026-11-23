@@ -36,6 +36,7 @@ Acceptance requires side-by-side, same-scenario terminal captures and keyboard v
 | LSP, diagnostics, BSP preparation | User-configured official Neovim LSP/diagnostic facilities on canonical checkout paths, including read-only navigation to unchanged source; explicit cancellable preparation hook and retained `prepare-analysis` utility; no parallel client |
 | Theme, localization and accessibility | User editor colorscheme/cursor/clipboard/prose facilities, semantic highlight links, five localized UI catalogs and native colorscheme selection |
 | Current-PWD entry point | `tatara`, `tatara --number N`, `tatara --list`, `tatara --issues`; native start-package registration for `:Tatara` |
+| Explicit PR target from any directory | Both `:Tatara` and `tatara` accept a GitHub PR URL or `--repo OWNER/REPO --number N` |
 
 Combined/unified projections are derived review buffers. Their rows can be searched and commented directly, and Enter opens the exact ordinary source buffer for the user's LSP. A projection is never presented to a server as if it were a real source file. Native Markdown rendering follows the user's installed prose tools.
 

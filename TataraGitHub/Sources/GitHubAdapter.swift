@@ -31,9 +31,12 @@ public struct GitHubAdapter: Sendable {
   public var client: ForgeClient {
     ForgeClient(
       invalidate: { try await cache.invalidate(Self.metadataNamespace($0)) },
+      cachedPage: cachedPage,
+      listPreview: listPreview,
       list: list,
       search: search,
       labels: labels,
+      cachedDetail: cachedDetail,
       detail: detail,
       content: content,
       submit: submit,
@@ -110,27 +113,46 @@ public struct GitHubAdapter: Sendable {
   }
 
   @concurrent
-  public func list(_ repository: RepositoryID, _ kind: ItemKind, _ page: Int) async throws -> ItemPage {
-    let key = "list:\(kind):\(page)"
-    if let data = try await cache.read(Self.metadataNamespace(repository), key, 30) {
-      return try decode(ItemPage.self, data)
+  public func cachedPage(
+    _ repository: RepositoryID,
+    _ kind: ItemKind,
+    _ query: String,
+    _ page: Int,
+    maximumAge: Double,
+  ) async throws -> ItemPage? {
+    let key = Self.pageKey(kind, query, page)
+    guard let data = try await cache.read(Self.metadataNamespace(repository), key, maximumAge) else { return nil }
+    let result = try decode(ItemPage.self, data)
+    guard result.items.allSatisfy({ $0.kind == kind && $0.id.repository == repository }) else {
+      throw TataraError(.invalidResponse, detail: "The cached page does not match the requested repository and item kind.")
     }
+    return result
+  }
+
+  @concurrent
+  public func listPreview(_ repository: RepositoryID) async throws -> ItemPage? {
+    let values = try await openItems(repository, kind: .pullRequest, page: 1)
+    return ItemPage(
+      items: values.map { $0.model(repository, .pullRequest) },
+      nextPage: values.count == Self.listPageSize ? 2 : nil,
+    )
+  }
+
+  @concurrent
+  public func list(_ repository: RepositoryID, _ kind: ItemKind, _ page: Int) async throws -> ItemPage {
+    let key = Self.pageKey(kind, "", page)
     if kind == .pullRequest, page == 1 {
       let result = try await firstPullPage(repository)
       try Task.checkCancellation()
       try await cache.write(Self.metadataNamespace(repository), key, JSONEncoder().encode(result))
       return result
     }
-    let collection = kind == .pullRequest ? "pulls" : "issues"
-    let values: [ItemDTO] = try await get(
-      repository,
-      "\(collection)?state=open&sort=updated&direction=desc&per_page=100&page=\(page)",
-    )
+    let values = try await openItems(repository, kind: kind, page: page)
     let items = try await enrich(
       values.filter { kind != .issue || $0.pullRequest == nil }.map { $0.model(repository, kind) },
       repository: repository,
     )
-    let result = ItemPage(items: items, nextPage: values.count == 100 ? page + 1 : nil)
+    let result = ItemPage(items: items, nextPage: values.count == Self.listPageSize ? page + 1 : nil)
     try Task.checkCancellation()
     try await cache.write(Self.metadataNamespace(repository), key, JSONEncoder().encode(result))
     return result
@@ -143,10 +165,7 @@ public struct GitHubAdapter: Sendable {
       let incomplete_results: Bool
       let items: [ItemDTO]
     }
-    let key = "search:\(kind):\(query):\(page)"
-    if let data = try await cache.read(Self.metadataNamespace(repository), key, 30) {
-      return try decode(ItemPage.self, data)
-    }
+    let key = Self.pageKey(kind, query, page)
     let q = "repo:\(repository.slug) is:\(kind == .pullRequest ? "pr" : "issue") \(query)"
     let output = try await runner.checked("gh", [
       "api",
@@ -204,23 +223,22 @@ public struct GitHubAdapter: Sendable {
   }
 
   @concurrent
+  public func cachedDetail(_ item: ForgeItem, maximumAge: Double) async throws -> ItemDetail? {
+    let repository = item.id.repository
+    guard let data = try await cache.read(Self.metadataNamespace(repository), "detail:\(item.id.number)", maximumAge)
+    else { return nil }
+    let cached = try decode(ItemDetail.self, data)
+    guard cached.item.id == item.id, cached.item.kind == item.kind else {
+      throw TataraError(.invalidResponse, detail: "The cached review does not match the requested item.")
+    }
+    return cached
+  }
+
+  @concurrent
   public func detail(_ item: ForgeItem) async throws -> ItemDetail {
     let repository = item.id.repository
     let number = item.id.number
     let key = "detail:\(number)"
-    if let data = try await cache.read(Self.metadataNamespace(repository), key, 30) {
-      let result = try decode(ItemDetail.self, data)
-      if
-        result.item.title == item.title,
-        result.item.body == item.body,
-        result.item.isDraft == item.isDraft,
-        result.item.state == item.state,
-        result.item.labels == item.labels,
-        result.item.github == item.github
-      {
-        return result
-      }
-    }
     async let comments: [CommentDTO] = pages(repository, "issues/\(number)/comments")
     if item.kind == .issue {
       let value: ItemDTO = try await get(repository, "issues/\(number)")
@@ -404,8 +422,22 @@ public struct GitHubAdapter: Sendable {
 
   // MARK: Private
 
+  private static let listPageSize = 30
+
   private static func metadataNamespace(_ repository: RepositoryID) -> String {
     "metadata-v3:\(repository)"
+  }
+
+  private static func pageKey(_ kind: ItemKind, _ query: String, _ page: Int) -> String {
+    query.isEmpty ? "list-\(listPageSize):\(kind):\(page)" : "search:\(kind):\(query):\(page)"
+  }
+
+  private func openItems(_ repository: RepositoryID, kind: ItemKind, page: Int) async throws -> [ItemDTO] {
+    let collection = kind == .pullRequest ? "pulls" : "issues"
+    return try await get(
+      repository,
+      "\(collection)?state=open&sort=updated&direction=desc&per_page=\(Self.listPageSize)&page=\(page)",
+    )
   }
 
   /// The initial rich selection page is one snapshot, rather than REST followed by GraphQL.
@@ -413,7 +445,7 @@ public struct GitHubAdapter: Sendable {
     let query = """
       query($owner: String!, $name: String!) {
         repository(owner: $owner, name: $name) {
-          pullRequests(first: 100, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {
+          pullRequests(first: \(Self.listPageSize), states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {
             nodes {
               number title body url state isDraft author { login }
               createdAt updatedAt closedAt mergedAt headRefOid headRefName baseRefName
@@ -774,6 +806,8 @@ private struct ItemDTO: Decodable {
     case state
     case labels
     case draft
+    case base
+    case head
     case htmlURL = "html_url"
     case pullRequest = "pull_request"
   }
@@ -794,6 +828,8 @@ private struct ItemDTO: Decodable {
   var state: String
   var labels: [LabelDTO]
   var draft: Bool?
+  var base: PullRequestDTO.Ref?
+  var head: PullRequestDTO.Ref?
   var pullRequest: PullMarker?
 
   func model(_ repository: RepositoryID, _ kind: ItemKind) -> ForgeItem {
@@ -816,6 +852,9 @@ private struct ItemDTO: Decodable {
         requestedReviewers: requestedReviewers?.map(\.login) ?? [],
         requestedTeams: requestedTeams?.map(\.slug) ?? [],
         commentCount: kind == .issue ? comments : nil,
+        headOID: head?.sha,
+        headBranch: head?.label,
+        baseBranch: base?.ref,
       ),
     )
   }

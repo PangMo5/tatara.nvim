@@ -6,12 +6,21 @@ local defaults = {
   backend = nil,
   language = 'en',
   theme = 'auto',
+  chrome = { statusline = true, tabline = true },
   reduce_motion = false,
   progress = { native = false },
   layout = { sidebar_width = 52, stacked_below = 134, files = 'tree', preview_on_focus = true },
   files = { include = '', exclude = '', hide_reviewed = false },
   comment_types = {},
-  diff = { engine = 'difftastic', context_folds = false },
+  diff = { engine = 'difftastic', context_folds = false, graph_limit = 10000000 },
+  worktrees = {
+    enabled = true,
+    prune_on_start = true,
+    idle_seconds = 86400,
+    max_count = 8,
+    min_free_bytes = 10 * 1024 ^ 3,
+    remove_ignored = false,
+  },
   picker = nil,
   initial_view = 'diff',
   keymaps = {
@@ -51,6 +60,9 @@ local defaults = {
     wrap = 'gw',
     next_comment = ']c',
     previous_comment = '[c',
+    comment_down = 'j',
+    comment_up = 'k',
+    comment_escape = '<Esc>',
     next_pane = false,
     previous_pane = false,
     fold_close = 'h',
@@ -66,6 +78,7 @@ local defaults = {
     close = 'q',
     find_files = '/',
     grep = 'g/',
+    search_results = '<C-q>',
     comments = 'gc',
     refresh = 'r',
   },
@@ -87,13 +100,36 @@ function M.setup(opts)
       'Unknown Tatara option: ' .. key
     )
   end
-  M.options = vim.tbl_deep_extend('force', vim.deepcopy(defaults), opts)
-  for _, field in ipairs({ 'include', 'exclude' }) do
-    assert(type(M.options.files[field]) == 'string' and #M.options.files[field] <= 4096, 'Invalid file filter')
-    assert(pcall(vim.regex, M.options.files[field]), 'Invalid file filter expression')
+  local options = vim.tbl_deep_extend('force', vim.deepcopy(defaults), opts)
+  for _, name in ipairs({ 'statusline', 'tabline' }) do
+    assert(type(options.chrome[name]) == 'boolean', 'chrome.' .. name .. ' must be a boolean')
   end
-  assert(type(M.options.files.hide_reviewed) == 'boolean', 'Invalid reviewed visibility')
-  assert(M.options.diff.engine == 'difftastic' or M.options.diff.engine == 'native', 'Unknown diff engine')
+  for _, field in ipairs({ 'include', 'exclude' }) do
+    assert(type(options.files[field]) == 'string' and #options.files[field] <= 4096, 'Invalid file filter')
+    assert(pcall(vim.regex, options.files[field]), 'Invalid file filter expression')
+  end
+  assert(type(options.files.hide_reviewed) == 'boolean', 'Invalid reviewed visibility')
+  assert(options.diff.engine == 'difftastic' or options.diff.engine == 'native', 'Unknown diff engine')
+  for _, key in ipairs({ 'enabled', 'prune_on_start', 'remove_ignored' }) do
+    assert(type(options.worktrees[key]) == 'boolean', 'worktrees.' .. key .. ' must be a boolean')
+  end
+  for _, key in ipairs({ 'idle_seconds', 'min_free_bytes', 'max_count' }) do
+    local value = options.worktrees[key]
+    assert(
+      type(value) == 'number' and value >= 0 and value <= 9007199254740991 and value % 1 == 0,
+      'worktrees.' .. key .. ' must be a nonnegative safe integer'
+    )
+  end
+  assert(
+    options.worktrees.max_count >= 2 and options.worktrees.max_count <= 128,
+    'worktrees.max_count must be between 2 and 128'
+  )
+  local limit = options.diff.graph_limit
+  assert(
+    limit == 'max' or (type(limit) == 'number' and limit >= 1 and limit <= 9007199254740991 and limit % 1 == 0),
+    'diff.graph_limit must be a positive safe integer or max'
+  )
+  M.options = options
 end
 
 function M.get()

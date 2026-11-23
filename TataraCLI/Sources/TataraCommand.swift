@@ -12,20 +12,34 @@ import TataraSystem
 
 @main
 struct TataraCommand: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(
+    commandName: "tatara",
+    abstract: "Open tatara.nvim in Neovim, or serve its Swift backend.",
+    usage: "tatara [options] [pull-request-url]",
+    discussion: "Run 'tatara open --help' to see all launcher options.",
+    version: TataraVersion.current,
+    subcommands: [Launch.self, Serve.self, AnalysisPreparationCommand.self],
+    defaultSubcommand: Launch.self,
+  )
+}
+
+// MARK: - Launch
+
+struct Launch: AsyncParsableCommand {
 
   // MARK: Internal
 
   static let configuration = CommandConfiguration(
-    commandName: "tatara",
-    abstract: "Open tatara.nvim in Neovim, or serve its Swift backend.",
-    version: TataraVersion.current,
-    subcommands: [Serve.self, AnalysisPreparationCommand.self],
+    commandName: "open",
+    abstract: "Open a review in Neovim.",
   )
 
   @Option(name: .shortAndLong)
   var repo: String?
   @Option var host: String?
   @Option var number: Int?
+  @Argument(help: "HTTPS URL of a GitHub pull request.")
+  var pullRequestURL: String?
   @Option(help: "Review local changes since the merge base with this revision.")
   var localBase: String?
   @Flag(inversion: .prefixedNo, help: "Include saved worktree changes in the local comparison (default).")
@@ -57,6 +71,20 @@ struct TataraCommand: AsyncParsableCommand {
   var accessible = false
 
   mutating func validate() throws {
+    if let pullRequestURL {
+      guard repo == nil, host == nil, number == nil, localBase == nil, !current, !list, !issues, !demo else {
+        throw ValidationError("A pull request URL cannot be combined with another review target.")
+      }
+      let target: PullRequestTarget
+      do {
+        target = try PullRequestTarget(url: pullRequestURL)
+      } catch let error as TataraError {
+        throw ValidationError(error.detail)
+      }
+      repo = target.repository.slug
+      host = target.repository.host
+      number = target.number
+    }
     if let language, !Language.allCases.map(\.rawValue).contains(language) {
       throw ValidationError("Unknown UI language.")
     }
@@ -69,8 +97,8 @@ struct TataraCommand: AsyncParsableCommand {
     if let wrap, !["on", "off"].contains(wrap) {
       throw ValidationError("--wrap must be on or off.")
     }
-    if let number, number <= 0 {
-      throw ValidationError("--number must be positive.")
+    if let number, !(1 ... 9_007_199_254_740_991).contains(number) {
+      throw ValidationError("--number must be a positive safe integer.")
     }
     if current, list || issues || repo != nil {
       throw ValidationError("--current cannot be combined with --list, --issues or --repo.")

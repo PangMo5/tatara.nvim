@@ -112,6 +112,25 @@ end
 function M.get_context()
   return vim.deepcopy(active():context())
 end
+function M.statusline(win)
+  local api = vim.api
+  win = win or tonumber(vim.g.statusline_winid) or api.nvim_get_current_win()
+  win = win == 0 and api.nvim_get_current_win() or win
+  if not api.nvim_win_is_valid(win) then
+    return ''
+  end
+  local s = sessions[api.nvim_win_get_tabpage(win)]
+  if not s or s.closed or not s.detail or not s:owns_window(win) then
+    return ''
+  end
+  local t, progress = require('tatara.config').text, s:review_progress()
+  local label = s.opts.local_base and t('Local review') or ('#' .. s.detail.item.id.number)
+  return table.concat({
+    label,
+    t('Reviewed') .. ' ' .. progress.reviewed .. '/' .. progress.total,
+    t('Draft') .. ' ' .. progress.drafts,
+  }, ' · ')
+end
 function M.open_file(path, target)
   active():open_file(path, target)
 end
@@ -124,9 +143,13 @@ end
 function M.comments()
   active():comments()
 end
+function M.references()
+  local session = sessions[vim.api.nvim_get_current_tabpage()]
+  return session and not session.closed and session:find_references() or false
+end
 function M.list(opts)
   local session = active()
-  if session.opts.local_base then
+  if session.opts.local_base and not (opts and opts.quick) then
     M.start(vim.tbl_extend('force', { list = true, cwd = session.opts.cwd }, opts or {}))
   else
     session:list(opts)
@@ -173,10 +196,69 @@ end
 function M.refresh()
   active():refresh()
 end
+local function review_options(words)
+  local fields = { ['--repo'] = 'repository', ['-r'] = 'repository', ['--host'] = 'host', ['--number'] = 'number' }
+  local opts = {}
+  local index = 1
+  while index <= #words do
+    local flag, value = words[index]:match('^([^=]+)=(.*)$')
+    if not flag then
+      flag, value = words[index], words[index + 1]
+      index = index + 1
+    end
+    local field = fields[flag]
+    assert(
+      field and value and value ~= '' and not vim.startswith(value, '-') and opts[field] == nil,
+      'Usage: :Tatara [--repo OWNER/REPO] [--host HOST] [--number NUMBER]'
+    )
+    opts[field] = value
+    index = index + 1
+  end
+  if opts.number then
+    local number = opts.number:match('^[0-9]+$') and tonumber(opts.number)
+    assert(number and number > 0 and number <= 9007199254740991, '--number must be a positive safe integer.')
+    opts.number = number
+  end
+  return opts
+end
 function M.command(args)
   local words = args.fargs
   local action = words[1]
-  if not action or tonumber(action) then
+  if action and action:lower():match('^https?://') then
+    assert(#words == 1, 'A pull request URL cannot be combined with another review target.')
+    M.start({ pull_request_url = action })
+    return
+  end
+  if action and vim.startswith(action, '-') then
+    local opts = review_options(words)
+    if opts.repository or opts.host then
+      opts.list = opts.repository ~= nil and opts.number == nil
+      M.start(opts)
+      return
+    end
+    action = tostring(opts.number)
+  end
+  if not action or action == 'resume' then
+    local session = current_session
+    if session and not session.closed and not session.opts.local_base then
+      local current_tab = vim.api.nvim_get_current_tabpage()
+      local checkout = vim.fs.root(vim.fn.getcwd(), '.git')
+      local active_checkout = vim.fs.root(session.opts.cwd, '.git')
+      if current_tab == session.tab or (checkout and checkout == active_checkout) then
+        vim.api.nvim_set_current_tabpage(session.tab)
+        if not session:owns_window(vim.api.nvim_get_current_win()) then
+          local win = session.active_source_win or session.right_win
+          if win and vim.api.nvim_win_is_valid(win) then
+            vim.api.nvim_set_current_win(win)
+          end
+        end
+        return
+      end
+    end
+    M.start({ history = action == 'resume' and 'latest' or 'ask' })
+    return
+  end
+  if tonumber(action) then
     local ok, session = pcall(active)
     if ok and not session.opts.local_base then
       session:open_item(tonumber(action))
@@ -260,6 +342,7 @@ vim.api.nvim_create_autocmd('VimLeavePre', {
   callback = function()
     for _, session in pairs(sessions) do
       if not session.closed then
+        require('tatara.history').flush(session)
         session.rpc:close()
       end
     end

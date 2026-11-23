@@ -4,6 +4,7 @@
 import Foundation
 import TataraBridge
 import TataraCore
+import TataraPersistence
 import Testing
 
 struct BackendTests {
@@ -57,6 +58,8 @@ struct BackendTests {
         params(detail, extra: ["path": .string("Sources/ReviewQueue.swift"), "checkout": .bool(false)]),
       )
       #expect(result["workspace"] == .null)
+      let checked = try await backend.call("open.check", params(detail))
+      #expect(checked["changed"] == .bool(false))
       let draft = try await backend.call("draft.add", params(detail, extra: ["comment": try comment()]))
       #expect(draft.array?.count == 1)
       let invalid = try RPCValue.encode(InlineComment(
@@ -72,6 +75,28 @@ struct BackendTests {
       ) }
       await backend.close()
     } catch { await backend.close()
+      throw error
+    }
+  }
+
+  @Test
+  func `revealing a source line in the diff keeps worktrees unopened`() async throws {
+    let (backend, detail) = try await session()
+    let path = "Sources/Selection.swift"
+    do {
+      let rendered = try await backend.call("file", params(detail, extra: [
+        "path": .string(path),
+        "checkout": .bool(false),
+        "reveal": .object(["line": .number(1), "side": .string("RIGHT")]),
+      ]))
+      #expect(rendered["workspace"] == .null)
+      #expect(rendered["baseWorkspace"] == .null)
+      let diff = try #require(rendered["diff"]).decode(ReviewDiff.self)
+      #expect(diff.rows.contains { $0.right?.number == 1 })
+      #expect(rendered["reviewAnchors"]?["RIGHT"]?.array?.isEmpty == false)
+      await backend.close()
+    } catch {
+      await backend.close()
       throw error
     }
   }
@@ -323,10 +348,56 @@ struct BackendTests {
     }
   }
 
+  @Test
+  func `recent visits survive a new connection and keep earlier drafts readable`() async throws {
+    let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let database = scratch.appendingPathComponent("reviews.sqlite")
+    let store = try await ReviewSessionStore.open(at: database)
+    let (backend, detail) = try await session(store: store)
+    let base = try #require(detail["revision"]?["mergeBase"]?.string)
+    let position = RPCValue.object([
+      "view": .string("diff"),
+      "path": .string("Sources/ReviewQueue.swift"),
+      "side": .string("RIGHT"),
+      "line": .number(5),
+      "column": .number(7),
+      "topLine": .number(2),
+      "leftColumn": .number(0),
+      "paired": .bool(true),
+    ])
+    let payload = try params(detail, extra: ["mergeBase": .string(base), "position": position, "visitedAt": .number(2)])
+    _ = try await backend.call("draft.add", params(detail, extra: ["comment": try comment()]))
+    _ = try await backend.call("review.visit", payload)
+    let stale = try params(detail, extra: ["mergeBase": .string(base), "position": position, "visitedAt": .number(1)])
+    _ = try await backend.call("review.visit", stale)
+    await backend.close()
+
+    let reopened = try await ReviewSessionStore.open(at: database)
+    let second = Backend(reviewStore: reopened)
+    _ = try await second.call("initialize", .object(["demo": .bool(true)]))
+    let history = try await second.call("review.history", .object([:]))
+    let entry = try #require(history.array?.first)
+    let encoded = try #require(entry["visit"])
+    let visit = try encoded.decode(ReviewVisit.self)
+    #expect(history.array?.count == 1)
+    #expect(entry["drafts"]?.integer == 1)
+    #expect(visit.visitedAt == 2)
+    #expect(visit.position.column == 7)
+    #expect(try await reopened.recent(account: "another-account", repository: visit.identity.repository).isEmpty)
+
+    let other = try await second.call("open", .object(["number": .number(44)]))
+    let saved = try await second.call("review.sessions", params(other))
+    let id = try #require(saved.array?.first?["id"]?.string)
+    let snapshot = try await second.call("review.saved", params(other, extra: ["id": .string(id)]))
+    #expect(snapshot["drafts"]?.array?.first?["comment"]?["body"]?.string == "Keep the empty collection case covered.")
+    await second.close()
+  }
+
   // MARK: Private
 
-  private func session() async throws -> (Backend, RPCValue) {
-    let backend = Backend()
+  private func session(store: ReviewSessionStore? = nil) async throws -> (Backend, RPCValue) {
+    let backend = Backend(reviewStore: store)
     _ = try await backend.call("initialize", .object(["demo": .bool(true)]))
     let detail = try await backend.call("open", .object([:]))
     return (backend, detail)

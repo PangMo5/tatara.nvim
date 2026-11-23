@@ -7,11 +7,16 @@ for the build, and git, gh, and difft on PATH. Authenticate gh before reviewing
 a real pull request.
 
 vim.pack with manifest support builds the backend at install and update. >lua
-  vim.pack.add({ { src = 'https://github.com/PangMo5/tatara.nvim', version = 'main' } })
+  vim.pack.add({
+    'https://github.com/OXY2DEV/markview.nvim',
+    { src = 'https://github.com/PangMo5/tatara.nvim', version = 'main' },
+  })
 <
 lazy.nvim runs the same build from the plugin checkout. Add this spec. >lua
   { 'PangMo5/tatara.nvim', branch = 'main', cmd = 'Tatara', opts = {} }
 <
+Lazy installs Markview from the Tatara package spec. If you load a local
+checkout or use the terminal launcher, keep Markview in your Neovim config.
 To build a checkout manually, run this in its directory. >sh
   swift Scripts/Tatara.swift build release
 <
@@ -38,7 +43,9 @@ use require('tatara').start(opts); open(opts) creates the tab immediately.
 
 COMMANDS                                                       *:Tatara*
 
-:Tatara                 Open the current branch's PR or choose a PR if absent.
+:Tatara                 Focus an open review, offer recently viewed PRs, or
+                        open the current branch's PR on a first visit.
+:Tatara resume          Open the most recently viewed PR in this repository.
 :Tatara local {base} [--no-worktree]
                         Compare a saved worktree snapshot to the merge base of
                         {base} and HEAD. Includes commits and staged, unstaged
@@ -48,6 +55,10 @@ COMMANDS                                                       *:Tatara*
                         to edit notes or press y there to copy feedback for AI.
                         :Tatara export clipboard copies the same Markdown.
 :Tatara {number}         Open a particular PR in the current repository.
+:Tatara {pull-request-url}
+                        Open a GitHub PR by URL from any directory.
+:Tatara --repo {owner/repo} --number {number} [--host {hostname}]
+                        Open a PR in the specified repository.
 :Tatara list            Browse detailed PR entries with a separate preview.
 :Tatara demo            Open synthetic data; remote writes are disabled.
 :Tatara files           Focus the Files window.
@@ -63,7 +74,8 @@ COMMANDS                                                       *:Tatara*
 :Tatara mark_hunk_reviewed  Toggle the current forge hunk's saved reviewed mark.
 :Tatara toggle_reviewed Hide/show reviewed files in the tree and diff.
 :Tatara filter_files    Include/exclude files with Neovim regular expressions.
-:Tatara saved_reviews   Inspect saved revisions; d removes with confirmation.
+:Tatara saved_reviews   Inspect saved revisions. Enter reads earlier drafts;
+                        d removes an entry after confirmation.
 :[range]Tatara suggest  Prefill an editable suggestion from immutable new code.
 :Tatara file_comment    Compose a separate, previewed file-level comment.
 :Tatara typed_comment   Choose an optional configured comment template.
@@ -84,13 +96,23 @@ COMMANDS                                                       *:Tatara*
 NATIVE EDITOR BEHAVIOR                                      *tatara-native*
 
 Use normal Neovim window movement, source motions, search, folds and jumplist.
+From Files, CTRL-F and CTRL-B move the content pane half a page. CTRL-D and
+CTRL-U move within the file tree using the editor's normal mappings. From the
+PR summary or PR list, CTRL-F and CTRL-B page the content pane, and CTRL-D and
+CTRL-U move it half a page.
+When moving between structural diff panes, the cursor follows the paired source
+line.
+In a diff projection, K displays language-server hover over the current view.
+gd and gr keep the diff when the destination is displayed and open native
+source at destinations outside the projection.
 Structural alignment and token emphasis come from difftastic by default. Select
 diff = { engine = 'native' } to explicitly choose Neovim's line-diff engine.
 The head and merge-base files use distinct immutable worktree paths, so normal
 filetype detection and configured LSP auto-attachment apply to both revisions.
 Source files are read-only while being reviewed. Their original options and
-existing user-local mappings are preserved on close. Tatara does not remap gd,
-gr or K, start LSP clients, configure diagnostics, or replace user LSP handlers.
+existing user-local mappings are preserved on close. Native source keeps the
+user's LSP mappings. Tatara uses the editor's configured LSP clients and
+diagnostics.
 
 Default review actions are buffer-local: c comment, visual c range comment,
 R finish review, gF Files, gc published comments, gP pending drafts, gC combined
@@ -98,6 +120,15 @@ diff, g/ immutable content search, Space reviewed, Ctrl-p quick switcher,
 g[/g] previous/next review section, LocalLeader-1/2/3/4 select sections,
 gw wrap, and q close. ]h/[h move forge hunks, ]f/[f move files, gH marks
 a hunk reviewed and gs composes a source suggestion (Normal or Visual mode).
+From a local review, Ctrl-p looks up pull requests for the checkout's GitHub
+repository. Canceling returns to the existing local review. In MiniPick source
+and LSP results, Ctrl-v opens the selected source in the requested split.
+]c/[c focus published comments in the diff, including replies at the same line.
+They reveal a small source context in the diff when the comment is elsewhere.
+j/k move between source lines and through the wrapped lines of a focused
+comment. The comment body is read-only and supports normal cursor motions,
+search, selection and yank. Enter shows its permitted actions, r replies,
+gc reads the full thread and Esc returns to the source.
 LocalLeader-h hides reviewed files, LocalLeader-f edits file filters,
 LocalLeader-C composes a file comment, LocalLeader-c chooses a configured
 comment category, LocalLeader-e exports and LocalLeader-s shows saved reviews. Ctrl-w moves windows; Tab remains native Ctrl-i.
@@ -109,12 +140,17 @@ false or override it in setup(). Use :Tatara commands if a mapping is occupied.
 Combined and narrow unified views are derived read-only projections. Comments
 retain exact source identities; Enter opens the real source buffer for native
 LSP. Filenames stick in the winbar once their file header leaves the viewport.
+gr queries the real file while keeping the diff visible. When a workspace query
+returns no locations, available semantic locations in the current file appear
+under a file-scoped title.
+The top bar marks cached review data while Tatara checks GitHub. When an update
+is available, click the badge or run :Tatara refresh to load it.
 The summary stays above Files. Detailed PR/issue selectors use native metadata
 search; f edits forge filters, L loads another page and I switches item kinds.
 
 Write an anchored Markdown composer with :write to save a local draft
 and return to source. <LocalLeader>p / :Tatara post_comment previews one published
-comment directly. Esc leaves Insert mode first; Esc in Normal mode closes
+comment directly. Esc leaves Insert mode first; q or Esc in Normal mode closes
 the composer, retaining uncommitted text for this session.
 Adding a local draft performs no remote write. A GitHub write requires a separate
 read-only preview and Enter confirmation, bound to the reviewed revision/account.

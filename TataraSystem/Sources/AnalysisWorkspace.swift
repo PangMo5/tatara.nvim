@@ -14,6 +14,44 @@ public struct AnalysisWorkspace: Equatable, Sendable {
   public let directory: URL
   public let commit: String
 
+  public var leasePath: String {
+    directory.deletingLastPathComponent().appendingPathComponent("lease").path
+  }
+
+  public static func ==(lhs: Self, rhs: Self) -> Bool {
+    lhs.directory == rhs.directory && lhs.commit == rhs.commit
+  }
+
+  @concurrent
+  public static func pruneCache(
+    source: String,
+    repository: RepositoryID,
+    scope: String,
+    policy: AnalysisWorktreePolicy,
+    cacheDirectory: URL? = nil,
+    runner: CommandRunner = .live,
+  ) async throws {
+    let parent = AnalysisWorktrees.root(in: cacheDirectory)
+    guard policy.enabled, FileManager.default.fileExists(atPath: parent.path) else { return }
+    let runner = repository.forge == .local ? LocalComparison.offlineRunner(runner) : runner
+    if repository.forge == .github {
+      let remotes = try await runner.run("git", ["-C", source, "config", "--get-regexp", "^remote\\..*\\.url$"], nil)
+      guard remotes.status == 0, matchesRemote(remotes.text, repository: repository) else { return }
+    }
+    let common = try await AnalysisWorktrees.gitCommonDirectory(source, runner: runner)
+    if repository.forge == .local, try LocalComparison.identity(gitDirectory: common) != repository {
+      return
+    }
+    try await AnalysisWorktrees(
+      parent: parent,
+      gitDirectory: common,
+      scope: scope,
+      repository: repository.description,
+      policy: policy,
+      runner: runner,
+    ).prune()
+  }
+
   @concurrent
   public static func prepare(
     context: AnalysisContext,
@@ -23,6 +61,7 @@ public struct AnalysisWorkspace: Equatable, Sendable {
     cacheDirectory: URL? = nil,
     runner: CommandRunner = .live,
     configureBuildSettings: Bool = true,
+    retention: AnalysisWorktreePolicy = .init(),
     progress: @Sendable (AnalysisPhase) async -> Void = { _ in },
   ) async throws -> Self {
     await progress(.preparingCheckout)
@@ -31,19 +70,13 @@ public struct AnalysisWorkspace: Equatable, Sendable {
     let requestedSource = configuration.repositoryDirectory ?? FileManager.default.currentDirectoryPath
     let root = try await runner.checked("git", ["-C", requestedSource, "rev-parse", "--show-toplevel"])
     let source = String(decoding: root.output.dropLast(), as: UTF8.self)
+    let common = try await AnalysisWorktrees.gitCommonDirectory(source, runner: runner)
     let matches: Bool
     switch repository.forge {
-    case .local:
-      let common = try await runner.checked("git", ["-C", source, "rev-parse", "--path-format=absolute", "--git-common-dir"])
-      matches = try LocalComparison
-        .identity(gitDirectory: String(decoding: common.output.dropLast(), as: UTF8.self)) == repository
-
+    case .local: matches = try LocalComparison.identity(gitDirectory: common) == repository
     case .github:
       let remotes = try await runner.checked("git", ["-C", source, "config", "--get-regexp", "^remote\\..*\\.url$"])
-      matches = remotes.text.split(separator: "\n").contains { line in
-        guard let space = line.firstIndex(where: \.isWhitespace) else { return false }
-        return LocalGitReader.matchesRemote(String(line[line.index(after: space)...]), repository: repository)
-      }
+      matches = matchesRemote(remotes.text, repository: repository)
     }
     guard matches else { throw TataraError(
       .configuration,
@@ -56,8 +89,6 @@ public struct AnalysisWorkspace: Equatable, Sendable {
     ) }
     let resolved = try await runner.checked("git", ["-C", source, "rev-parse", "--verify", commit + "^{commit}"])
     guard resolved.text.trimmingCharacters(in: .whitespacesAndNewlines) == commit else { throw TataraError(.revisionChanged) }
-    let cache = cacheDirectory ?? ProcessInfo.processInfo.environment["XDG_DATA_HOME"].map { URL(fileURLWithPath: $0) }
-      ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share")
     guard profile.setupInputs.count <= 16 else { throw TataraError(
       .configuration,
       detail: "Analysis setup_inputs exceeds sixteen files.",
@@ -77,25 +108,21 @@ public struct AnalysisWorkspace: Equatable, Sendable {
       decoding: canonicalAnalysisJSON(profile),
       as: UTF8.self,
     ) + "|" + fingerprints.joined(separator: "|")
-    let key = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
-    let parent = cache.appendingPathComponent("tatara/analysis-workspaces")
-    let resource = parent.appendingPathComponent(key)
-    let directory = resource.appendingPathComponent("checkout")
-    let ready = resource.appendingPathComponent("ready.json")
+    let store = AnalysisWorktrees(
+      parent: AnalysisWorktrees.root(in: cacheDirectory),
+      gitDirectory: common,
+      scope: scope,
+      repository: context.item.repository.description,
+      policy: try retention.validated(),
+      runner: runner,
+    )
+    let (directory, lease) = try await store.checkout(
+      legacyKey: workspaceKey(identity),
+      key: workspaceKey(identity + "|git:" + common),
+      commit: commit,
+    )
+    let ready = directory.deletingLastPathComponent().appendingPathComponent("ready.json")
     let fm = FileManager.default
-    if !fm.fileExists(atPath: directory.path) {
-      try fm.createDirectory(at: parent, withIntermediateDirectories: true)
-      let entries = try fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
-      guard entries.count < 8 else { throw TataraError(
-        .unavailable,
-        detail: "The eight-workspace analysis limit is reached. Remove unused managed worktrees before preparing another revision.",
-      ) }
-      try fm.createDirectory(at: resource, withIntermediateDirectories: true)
-      _ = try await runner.checked(
-        "git",
-        ["-C", source, "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", directory.path, commit],
-      )
-    }
     let existingHead = try await runner.checked("git", ["-C", directory.path, "rev-parse", "HEAD"])
     let existingChanges = try await runner.checked("git", ["-C", directory.path, "status", "--porcelain", "--untracked-files=no"])
     guard existingHead.text.trimmingCharacters(in: .whitespacesAndNewlines) == commit, existingChanges.output.isEmpty else {
@@ -105,7 +132,7 @@ public struct AnalysisWorkspace: Equatable, Sendable {
       )
     }
     if !configureBuildSettings {
-      return Self(directory: directory, commit: commit)
+      return Self(directory: directory, commit: commit, lease: lease)
     }
     let hasProvider = ["Package.swift", "buildServer.json", "compile_commands.json"]
       .contains { fm.fileExists(atPath: directory.appendingPathComponent($0).path) }
@@ -138,7 +165,7 @@ public struct AnalysisWorkspace: Equatable, Sendable {
       ) }
     }
     try Data(commit.utf8).write(to: ready, options: .atomic)
-    return Self(directory: directory, commit: commit)
+    return Self(directory: directory, commit: commit, lease: lease)
   }
 
   @concurrent
@@ -179,7 +206,22 @@ public struct AnalysisWorkspace: Equatable, Sendable {
     return text
   }
 
+  // MARK: Internal
+
+  let lease: AnalysisWorktreeLock
+
   // MARK: Private
+
+  private static func workspaceKey(_ identity: String) -> String {
+    SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+  }
+
+  private static func matchesRemote(_ configuration: String, repository: RepositoryID) -> Bool {
+    configuration.split(separator: "\n").contains { line in
+      guard let space = line.firstIndex(where: \.isWhitespace) else { return false }
+      return LocalGitReader.matchesRemote(String(line[line.index(after: space)...]), repository: repository)
+    }
+  }
 
   @concurrent
   private static func runHook(_ command: [String], directory: URL) async throws {

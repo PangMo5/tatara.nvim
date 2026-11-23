@@ -23,6 +23,11 @@ function M.check()
       vim.health.error(name .. ' is missing from PATH or configuration')
     end
   end
+  if require('tatara.prose').markview() then
+    vim.health.ok('Markview is available for Markdown previews')
+  else
+    vim.health.warn('Markview is unavailable', { 'See :help tatara-install.' })
+  end
   vim.health.info('Configure and enable LSP servers normally. Tatara does not start servers or change diagnostics.')
 end
 return M

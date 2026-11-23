@@ -12,6 +12,13 @@ local function set(values)
   return result
 end
 return function(Session)
+  function Session:review_progress()
+    return {
+      reviewed = #(self.review_state and self.review_state.reviewedFiles or {}),
+      total = self.detail and #self.detail.files or 0,
+      drafts = #self.draft,
+    }
+  end
   function Session:apply_review_state(state)
     self.review_state = state or { summary = '', event = 'COMMENT' }
     self.draft = {}
@@ -226,7 +233,7 @@ return function(Session)
         end
       end,
       nil,
-      { parent = self.right_win, footer = ':write · ' .. t('Apply') .. '   Esc · ' .. t('Back') }
+      { parent = self.right_win, footer = ':write · ' .. t('Apply') .. '   Esc/q · ' .. t('Back') }
     )
   end
   function Session:toggle_reviewed()
@@ -276,7 +283,7 @@ return function(Session)
       {
         parent = self.right_win,
         spanning = true,
-        footer = ':write · ' .. t('Preview comment') .. '   Esc · ' .. t('Back'),
+        footer = ':write · ' .. t('Preview comment') .. '   Esc/q · ' .. t('Back'),
       }
     )
   end
@@ -361,9 +368,26 @@ return function(Session)
         then
           self:drafts()
         else
-          C.notify(t('Saved reviews are restored only at their exact revision.'), vim.log.levels.WARN)
+          local window = api.nvim_get_current_win()
+          self:call('review.saved', { id = item.id }, function(state)
+            if api.nvim_get_current_win() ~= window or api.nvim_get_current_buf() ~= buf then
+              return
+            end
+            local lines = { '# ' .. t('Saved review') .. ' · #' .. item.identity.number, '', item.identity.head, '' }
+            if state.summary ~= '' then
+              vim.list_extend(lines, vim.split(state.summary, '\n', { plain = true }))
+              lines[#lines + 1] = ''
+            end
+            for _, entry in ipairs(state.drafts) do
+              local comment = entry.comment
+              lines[#lines + 1] = '## ' .. comment.path .. ' · ' .. comment.side .. ':' .. comment.line
+              vim.list_extend(lines, vim.split(comment.body, '\n', { plain = true }))
+              lines[#lines + 1] = ''
+            end
+            self:float(lines, t('Saved review'), false)
+          end)
         end
-      end, { buffer = buf, desc = 'Tatara: resume exact revision' })
+      end, { buffer = buf, desc = 'Tatara: read saved review' })
       vim.keymap.set('n', 'd', function()
         local item = rows[api.nvim_win_get_cursor(0)[1]]
         if not item then
