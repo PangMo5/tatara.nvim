@@ -3,7 +3,8 @@
 -- The original Tatara forge artwork, rendered in an owned non-focusable window.
 local M = {}
 local api = vim.api
-local frames
+local frames = {}
+local ns = api.nvim_create_namespace('tatara.forge-art')
 local angles = { -140, -140, -158, -177, -181, -181, -162, -148 }
 local function make(frame)
   local p = {}
@@ -88,21 +89,38 @@ local function make(frame)
       pixel(v[1], v[2], 'spark')
     end
   end
-  local rows = {}
+  local lines, runs = { '           t a t a r a', '' }, {}
   for y = 0, 26, 2 do
-    local row = {}
+    local text, offset, run = {}, 0, nil
     for x = 0, 33 do
       local top, bottom = p[y * 34 + x], p[(y + 1) * 34 + x]
-      row[#row + 1] = {
-        text = top and (bottom and (top == bottom and '█' or '▀') or '▀') or (bottom and '▄' or ' '),
-        fg = top or bottom,
-        bg = top and bottom and top ~= bottom and bottom or nil,
-      }
+      local glyph = top and (top == bottom and '█' or '▀') or (bottom and '▄' or ' ')
+      local fg = top or bottom
+      local bg = top and bottom and top ~= bottom and bottom or nil
+      if not fg then
+        run = nil
+      elseif not run or run.fg ~= fg or run.bg ~= bg then
+        run = { row = #lines, first = offset, fg = fg, bg = bg, group = 'TataraForge_' .. fg .. '_' .. (bg or 'none') }
+        runs[#runs + 1] = run
+      end
+      offset = offset + #glyph
+      if run then
+        run.last = offset
+      end
+      text[#text + 1] = glyph
     end
-    rows[#rows + 1] = row
+    lines[#lines + 1] = table.concat(text)
   end
-  return rows
+  return { lines = lines, runs = runs }
 end
+
+local function hide(s)
+  if s.loading_win and api.nvim_win_is_valid(s.loading_win) then
+    api.nvim_win_close(s.loading_win, true)
+  end
+  s.loading_win, s.loading_geometry, s.loading_last = nil, nil, nil
+end
+
 function M.refresh(s)
   if s.closed or s.detail or s.mode == 'list' then
     return M.close(s)
@@ -117,8 +135,7 @@ function M.refresh(s)
       150,
       150,
       vim.schedule_wrap(function()
-        if s.closed then
-          M.close(s)
+        if s.closed or not s.loading_timer then
           return
         end
         s.loading_frame = ((s.loading_frame or 0) + 1) % 8
@@ -131,7 +148,8 @@ function M.refresh(s)
 end
 function M.draw(s)
   if
-    s.detail
+    s.closed
+    or s.detail
     or s.mode == 'list'
     or not s.right_win
     or not api.nvim_win_is_valid(s.right_win)
@@ -141,13 +159,11 @@ function M.draw(s)
   end
   local width, height = api.nvim_win_get_width(s.right_win), api.nvim_win_get_height(s.right_win)
   if width < 36 or height < 18 then
-    return
+    return hide(s)
   end
-  if not s.loading_win or not api.nvim_win_is_valid(s.loading_win) then
-    s.loading_buf = api.nvim_create_buf(false, true)
-    api.nvim_buf_set_name(s.loading_buf, 'tatara://' .. s.id .. '/forge-loading')
-    vim.bo[s.loading_buf].bufhidden = 'wipe'
-    s.loading_win = api.nvim_open_win(s.loading_buf, false, {
+  local geometry = width .. ':' .. height .. ':' .. s.right_win
+  if geometry ~= s.loading_geometry or not s.loading_win or not api.nvim_win_is_valid(s.loading_win) then
+    local layout = {
       relative = 'win',
       win = s.right_win,
       row = math.floor((height - 17) / 2),
@@ -158,24 +174,34 @@ function M.draw(s)
       mouse = false,
       style = 'minimal',
       zindex = 40,
-    })
-  end
-  frames = frames or {}
-  local index = (s.loading_frame or 0) + 1
-  frames[index] = frames[index] or make(index)
-  local lines = { '           t a t a r a', '' }
-  for _, row in ipairs(frames[index]) do
-    local text = {}
-    for _, g in ipairs(row) do
-      text[#text + 1] = g.text
+    }
+    if s.loading_win and api.nvim_win_is_valid(s.loading_win) then
+      api.nvim_win_set_config(s.loading_win, layout)
+    else
+      s.loading_buf = api.nvim_create_buf(false, true)
+      api.nvim_buf_set_name(s.loading_buf, 'tatara://' .. s.id .. '/forge-loading')
+      vim.bo[s.loading_buf].bufhidden = 'wipe'
+      s.loading_win = api.nvim_open_win(s.loading_buf, false, layout)
+      s.loading_last = nil
     end
-    lines[#lines + 1] = table.concat(text)
+    s.loading_geometry = geometry
   end
-  lines[#lines + 1] = require('tatara.config').text('Loading…')
-  api.nvim_buf_set_lines(s.loading_buf, 0, -1, false, lines)
-  local ns = api.nvim_create_namespace('tatara.forge-art')
+  local index = (s.loading_frame or 0) + 1
+  local palette, theme = require('tatara.theme').palette()
+  local message = require('tatara.chrome').fit(s.status or require('tatara.config').text('Loading…'), 34)
+  local key = index .. ':' .. theme .. ':' .. message
+  if s.loading_last == key then
+    return
+  end
+  s.loading_last = key
+  frames[index] = frames[index] or make(index)
+  local frame = frames[index]
+  frame.lines[17] = string.rep(' ', math.floor((34 - vim.fn.strdisplaywidth(message)) / 2)) .. message
+  api.nvim_buf_set_lines(s.loading_buf, 0, -1, false, frame.lines)
   api.nvim_buf_clear_namespace(s.loading_buf, ns, 0, -1)
-  local palette = require('tatara.theme').palette()
+  if theme ~= s.loading_theme or not s.loading_colors then
+    s.loading_theme, s.loading_colors = theme, {}
+  end
   local colors = {
     steel = '#9399b2',
     edge = palette and palette.text or '#bac2de',
@@ -185,21 +211,12 @@ function M.draw(s)
     heat = '#f9e2af',
     spark = '#f5e0dc',
   }
-  for y, row in ipairs(frames[index]) do
-    for x, g in ipairs(row) do
-      if g.fg then
-        local name = 'TataraForge_' .. g.fg .. '_' .. (g.bg or 'none')
-        api.nvim_set_hl(0, name, { fg = colors[g.fg], bg = g.bg and colors[g.bg] or nil })
-        local first
-        -- All artwork glyphs are one cell; UTF-8 byte positions remain explicit.
-        local before = {}
-        for n = 1, x - 1 do
-          before[#before + 1] = row[n].text
-        end
-        first = #table.concat(before)
-        api.nvim_buf_set_extmark(s.loading_buf, ns, y + 1, first, { end_col = first + #g.text, hl_group = name })
-      end
+  for _, run in ipairs(frame.runs) do
+    if not s.loading_colors[run.group] then
+      api.nvim_set_hl(0, run.group, { fg = colors[run.fg], bg = run.bg and colors[run.bg] or nil })
+      s.loading_colors[run.group] = true
     end
+    api.nvim_buf_set_extmark(s.loading_buf, ns, run.row, run.first, { end_col = run.last, hl_group = run.group })
   end
 end
 function M.close(s)
@@ -208,9 +225,6 @@ function M.close(s)
     s.loading_timer:close()
     s.loading_timer = nil
   end
-  if s.loading_win and api.nvim_win_is_valid(s.loading_win) then
-    api.nvim_win_close(s.loading_win, true)
-  end
-  s.loading_win = nil
+  hide(s)
 end
 return M

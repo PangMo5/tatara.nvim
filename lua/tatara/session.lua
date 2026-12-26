@@ -50,8 +50,9 @@ local function null(value)
   return value == nil or value == vim.NIL
 end
 local function error_text(err)
+  local detail = type(err.data) == 'table' and err.data.detail
   return C.text(err.message or 'Backend error')
-    .. (err.data and err.data.detail ~= '' and ('\n' .. err.data.detail) or '')
+    .. (type(detail) == 'string' and detail ~= '' and ('\n' .. detail) or '')
 end
 
 function Session.new(opts)
@@ -349,6 +350,9 @@ function Session.new(opts)
             end)
           or self:context()
         self:layout()
+        if not self.detail then
+          require('tatara.loading').refresh(self)
+        end
         if
           old_narrow ~= self.narrow
           and (self.mode == 'combined' or self.mode == 'unified')
@@ -668,6 +672,7 @@ function Session:select(items, opts, done)
     if
       self.closed
       or generation ~= self.picker_generation
+      or api.nvim_get_current_tabpage() ~= self.tab
       or self.opening
       or head ~= self:revision().head
       or merge_base ~= self:revision().mergeBase
@@ -737,7 +742,7 @@ function Session:call(method, params, done, owned, on_error)
   local merge_base = self.detail and self:revision().mergeBase
   local number = self.detail and self.detail.item.id.number
   local request_id
-  if method ~= 'open.check' and method ~= 'pulls.check' then
+  if method ~= 'open.check' and method ~= 'pulls.check' and method ~= 'write.dismiss' and method ~= 'filter.labels' then
     self.status = t(({
       open = self.opts.local_base and 'Loading local changes' or 'Loading pull request',
       file = 'Preparing immutable files',
@@ -750,7 +755,17 @@ function Session:call(method, params, done, owned, on_error)
     })[method] or 'Loading…')
   end
   request_id = self.rpc:request(method, params, function(value, err)
-    if self.closed or not api.nvim_tabpage_is_valid(self.tab) then
+    if self.closed then
+      return
+    end
+    if not api.nvim_tabpage_is_valid(self.tab) then
+      if method == 'write.confirm' then
+        self.writing = false
+        if err then
+          C.notify(error_text(err), vim.log.levels.ERROR)
+        end
+        self:close()
+      end
       return
     end
     self:restore_content_windows()
@@ -785,7 +800,13 @@ function Session:call(method, params, done, owned, on_error)
       return
     end
     if done then
-      done(value)
+      if method == 'open' or method == 'pulls' or method == 'pulls.check' or method == 'refresh' then
+        self:present_file_view(self.file_generation, function()
+          done(value)
+        end)
+      else
+        done(value)
+      end
     end
   end)
   require('tatara.loading').refresh(self)
@@ -1766,19 +1787,26 @@ function Session:float(lines, title, editable, save, draft_key, placement)
   end
   return buf, win, close
 end
+function Session:dismiss_preview(value)
+  if not self.closed and not self.rpc.closed then
+    self:call('write.dismiss', { preview = value.id }, function() end, false)
+  end
+end
 function Session:preview(value, on_back)
   local preview = value.preview
-  local owner = { head = preview.head, number = preview.number }
+  local owner = { head = preview.head, number = preview.number, mergeBase = preview.mergeBase }
   local lines = {
-    '# ' .. t('Preview'),
+    '# ' .. t('Preview') .. ' · ' .. (preview.event or preview.operation or ''),
+    t('This will be posted to GitHub.'),
     '',
-    self.repository,
-    '#' .. self.detail.item.id.number .. ' · ' .. preview.head,
-    '',
-    preview.event or preview.operation or '',
-    '',
-    preview.body or '',
+    '@' .. preview.account .. ' → ' .. self.repository .. ' #' .. preview.number,
   }
+  if preview.head ~= '' then
+    lines[#lines + 1] = preview.head
+  end
+  if preview.body and preview.body ~= '' then
+    vim.list_extend(lines, { '', preview.body })
+  end
   if not null(preview.reaction) then
     lines[#lines + 1] = preview.reaction
       .. (preview.removesReaction and (' · ' .. t('Remove')) or (' · ' .. t('Add')))
@@ -1852,10 +1880,6 @@ function Session:preview(value, on_back)
       comment.body,
     })
   end
-  vim.list_extend(
-    lines,
-    { '', t('This will be posted to GitHub.'), '<CR> · ' .. t('Confirm') .. '   Esc/q · ' .. t('Back') }
-  )
   local buf, _, close = require('tatara.forms').preview(
     self,
     vim.split(table.concat(lines, '\n'), '\n', { plain = true }),
@@ -1863,12 +1887,25 @@ function Session:preview(value, on_back)
     on_back
   )
   local consumed = false
+  api.nvim_create_autocmd('BufWipeout', {
+    once = true,
+    buffer = buf,
+    callback = function()
+      if not consumed then
+        vim.schedule(function()
+          self:dismiss_preview(value)
+        end)
+      end
+    end,
+  })
   vim.keymap.set('n', '<CR>', function()
     if consumed or self.writing or self.opening then
       return
     end
     consumed = true
     self.writing = true
+    vim.b[buf].tatara_dialog = { title = t('Preview'), hints = t('Submitting…') }
+    require('tatara.chrome').refresh(self, true)
     self:call(
       'write.confirm',
       { preview = value.id, head = owner.head, number = owner.number, mergeBase = owner.mergeBase },
@@ -1885,6 +1922,13 @@ function Session:preview(value, on_back)
         self:emit('ReviewSubmitted', self:context())
         C.notify(t('Review submitted.'))
         self:refresh()
+      end,
+      true,
+      function()
+        if api.nvim_buf_is_valid(buf) then
+          vim.b[buf].tatara_dialog = { title = t('Check GitHub before submitting again.'), hints = 'Esc/q · ' .. t('Edit') }
+          require('tatara.chrome').refresh(self, true)
+        end
       end
     )
   end, { buffer = buf, desc = 'Tatara: confirm this exact write preview' })
@@ -1982,36 +2026,59 @@ function Session:comment(opts)
   local parent = api.nvim_get_current_win()
   local display_line = opts.end_line or api.nvim_win_get_cursor(parent)[1]
   local highlight_buf = buf
-  local editor_buf, editor_win, editor_close
+  local editor_buf, editor_win, editor_close, saving
   local function submit(single)
-    if not api.nvim_buf_is_valid(editor_buf) then
+    if saving or not api.nvim_buf_is_valid(editor_buf) then
       return
     end
     comment.body = table.concat(api.nvim_buf_get_lines(editor_buf, 0, -1, false), '\n')
+    local tick = api.nvim_buf_get_changedtick(editor_buf)
+    local function current()
+      return self.inline_editor and self.inline_editor.buf == editor_buf and api.nvim_buf_is_valid(editor_buf)
+        and api.nvim_buf_get_changedtick(editor_buf) == tick
+    end
+    local function finish()
+      saving = false
+    end
     if single and self.opts.local_base then
       return
-    elseif single then
+    end
+    saving = true
+    if single then
       self:call(
         'review.preview',
         { single = true, comment = comment, head = owner.head, number = owner.number, mergeBase = owner.mergeBase },
         function(value)
+          finish()
+          if not current() then
+            return self:dismiss_preview(value)
+          end
           editor_close()
           self.inline_editor = nil
           self:preview(value)
-        end
+        end,
+        true,
+        finish
       )
     else
       self:call(
         'draft.add',
         { comment = comment, head = owner.head, number = owner.number, mergeBase = owner.mergeBase },
         function(items)
+          finish()
           self.draft = items
-          editor_close(true)
-          self.inline_editor = nil
+          if current() then
+            editor_close(true)
+            self.inline_editor = nil
+          else
+            C.notify(t('Saved'))
+          end
           self:repaint()
           self:render_files()
           self:emit('DraftChanged', { count = #items })
-        end
+        end,
+        true,
+        finish
       )
     end
   end
@@ -2103,7 +2170,7 @@ function Session:close()
     for _, win in ipairs(api.nvim_tabpage_list_wins(self.tab)) do
       if self:owns_window(win) then
         if vim.bo[api.nvim_win_get_buf(win)].modified then
-          C.notify('Finish or close modified review buffers before closing this review.', vim.log.levels.WARN)
+          C.notify(t('Finish or close modified review buffers before closing this review.'), vim.log.levels.WARN)
           return
         end
         owned_windows[#owned_windows + 1] = win
@@ -2134,7 +2201,6 @@ function Session:close()
     self.cancel_prepare()
     self.cancel_prepare = nil
   end
-  self.rpc:close()
   require('tatara.loading').close(self)
   require('tatara.chrome').close(self)
   for _, buf in pairs(self.projection_buffers or {}) do
@@ -2192,6 +2258,11 @@ function Session:close()
     then
       pcall(api.nvim_buf_delete, buf, {})
     end
+  end
+  if self.opts.demo then
+    require('tatara.worktree_leases').close_demo(self.rpc, self.saved_options)
+  else
+    self.rpc:close()
   end
   self:emit('Closed', { id = self.id })
 end

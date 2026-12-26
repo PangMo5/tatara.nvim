@@ -4,6 +4,36 @@
 local api = vim.api
 local C = require('tatara.config')
 local t = C.text
+
+local function merge_items(previous, page)
+  local items, indices = {}, {}
+  for _, records in ipairs({ previous, page }) do
+    for _, item in ipairs(records) do
+      local id = item.id.number
+      local index = indices[id] or #items + 1
+      items[index], indices[id] = item, index
+    end
+  end
+  return items, indices
+end
+
+local function empty_preview(self)
+  local keys = C.get().keymaps
+  local lines = { t('No matches.'), '' }
+  if self.forge_query ~= '' then
+    lines[#lines + 1] = t('Search') .. ' · ' .. self.forge_query
+    if keys.clear_search then
+      lines[#lines + 1] = keys.clear_search .. ' · ' .. t('Clear search')
+    end
+  end
+  for _, action in ipairs({ { 'find_files', 'Search' }, { 'filters', 'Filters and presets' }, { 'refresh', 'Refresh' } }) do
+    if keys[action[1]] then
+      lines[#lines + 1] = keys[action[1]] .. ' · ' .. t(action[2])
+    end
+  end
+  return lines
+end
+
 return function(Session, scratch, replace, valid)
   local function show_initial_error(self, message)
     if not self.detail and self.mode ~= 'list' then
@@ -54,7 +84,7 @@ return function(Session, scratch, replace, valid)
     end
     for _, win in ipairs(api.nvim_tabpage_list_wins(self.tab)) do
       if vim.bo[api.nvim_win_get_buf(win)].modified then
-        C.notify('Finish or close modified review buffers before switching pull requests.', vim.log.levels.WARN)
+        C.notify(t('Finish or close modified review buffers before switching pull requests.'), vim.log.levels.WARN)
         return
       end
     end
@@ -66,11 +96,15 @@ return function(Session, scratch, replace, valid)
     local generation = self.list_generation
     self:cancel(self.list_request)
     self:cancel(self.open_request)
+    self:cancel(self.refresh_request)
     self:cancel_cache_check()
     self:cancel_list_check()
     self.opening = true
     self:cancel_files()
     local function opened(detail)
+      if generation ~= self.list_generation then
+        return
+      end
       self.opening = false
       self.detail = detail
       self.cache_state = detail.cached == true and 'checking' or nil
@@ -96,6 +130,9 @@ return function(Session, scratch, replace, valid)
       end
     end
     local function failed(message, err)
+      if generation ~= self.list_generation then
+        return true
+      end
       if not number and err.data and err.data.kind == 'noCurrentPullRequest' then
         if not self.detail and self.mode ~= 'list' then
           replace(self.files_buf, { message })
@@ -155,37 +192,36 @@ return function(Session, scratch, replace, valid)
   end
   function Session:list(opts)
     opts = opts or {}
+    if self.opening or self.writing then
+      return
+    end
     if opts.quick then
       self:quick_list(opts)
       return
     end
     require('tatara.history').save(self)
-    if opts.query ~= nil then
-      self.forge_query = opts.query
-    end
-    self.list_kind = opts.kind or self.list_kind or 'pullRequest'
     self.list_generation = self.list_generation + 1
-    local generation, kind, query = self.list_generation, self.list_kind, self.forge_query or ''
+    local generation = self.list_generation
+    local kind = opts.kind or self.list_kind or 'pullRequest'
+    local query = opts.query or self.forge_query or ''
     self:cancel(self.list_request)
     self:cancel_list_check()
     local function listed(page, keep_focus)
-      if generation ~= self.list_generation then
+      if generation ~= self.list_generation or (keep_focus and self.mode ~= 'list') then
         return
       end
       self.next_page = page.nextPage ~= vim.NIL and page.nextPage or nil
-      local owner = kind .. '\0' .. query
-      if opts.page and self.items and self.items_owner == owner then
-        vim.list_extend(self.items, page.items)
-      else
-        self.items = page.items
-      end
-      self.items_owner = owner
+      local owner = table.concat({ self.repository, kind, query }, '\0')
+      local same_list = self.items_owner == owner
+      local selected = same_list and self.mode == 'list' and self.preview_selected
+      local previous = opts.page and same_list and self.items or {}
+      self.items, self.item_indices = merge_items(previous, page.items)
+      self.items_owner, self.list_kind, self.forge_query = owner, kind, query
       if not opts.page then
         self.list_cache_state = page.cached == true and 'checking' or nil
       end
       self.list_enriching = page.partial == true or nil
-      local selected = self.mode == 'list' and self.preview_selected
-      local preview_view = keep_focus and selected and api.nvim_win_call(self.right_win, vim.fn.winsaveview)
+      local preview_view = selected and api.nvim_win_call(self.right_win, vim.fn.winsaveview)
       if not self.selection_origin or self.mode ~= 'list' then
         self.selection_origin = require('tatara.forms').origin(self)
       end
@@ -212,39 +248,45 @@ return function(Session, scratch, replace, valid)
       vim.wo[self.files_win].relativenumber = false
       vim.wo[self.files_win].wrap = false
       local lines = opts.notice and { opts.notice, '' } or {}
-      self.item_rows, self.item_offsets = {}, {}
+      self.item_rows, self.item_offsets, self.item_ends = {}, {}, {}
       for index, item in ipairs(self.items) do
         local info = item.github ~= vim.NIL and item.github or {}
-        local state = item.isDraft and '◌'
-          or item.state == 'merged' and '◆'
-          or item.state == 'closed' and '×'
-          or '○'
+        local state = item.isDraft and 'Draft' or item.state == 'merged' and 'Merged'
+          or item.state == 'closed' and 'Closed' or 'Open'
+        local icon = ({ Draft = '◌', Merged = '◆', Closed = '×', Open = '○' })[state]
         self.item_offsets[index] = #lines + 1
-        lines[#lines + 1] = state .. ' #' .. item.id.number .. ' ' .. item.title
-        lines[#lines + 1] = '  @'
-          .. item.author
-          .. ' · '
-          .. t(
-            item.isDraft and 'Draft'
-              or item.state == 'closed' and 'Closed'
-              or item.state == 'merged' and 'Merged'
-              or 'Open'
-          )
-        lines[#lines + 1] = '  '
-          .. (info.headBranch or '')
-          .. (info.baseBranch and (' → ' .. info.baseBranch) or '')
-          .. (info.changedFiles and (' · ' .. t('Files') .. ' ' .. info.changedFiles) or '')
-        for row = #lines - 2, #lines do
+        lines[#lines + 1] = icon .. ' #' .. item.id.number .. ' ' .. item.title
+        lines[#lines + 1] = '  @' .. item.author .. ' · ' .. t(state)
+        local details = {}
+        if info.headBranch then
+          details[#details + 1] = info.headBranch .. (info.baseBranch and (' → ' .. info.baseBranch) or '')
+        end
+        if info.changedFiles then
+          details[#details + 1] = t('Files') .. ' ' .. info.changedFiles
+        end
+        if info.commentCount then
+          details[#details + 1] = t('Comments') .. ' ' .. info.commentCount
+        end
+        if #details > 0 then
+          lines[#lines + 1] = '  ' .. table.concat(details, ' · ')
+        end
+        self.item_ends[index] = #lines
+        if index < #self.items then
+          lines[#lines + 1] = ''
+        end
+        for row = self.item_offsets[index], #lines do
           self.item_rows[row] = item
         end
-        lines[#lines + 1] = ''
       end
       if #self.item_offsets == 0 then
         lines[#lines + 1] = t('No matches.')
       end
       replace(self.list_buf, lines)
       self:common_maps(self.list_buf)
-      vim.keymap.set('n', '<Esc>', function()
+      local function back()
+        if self.opening then
+          return
+        end
         self.list_generation = self.list_generation + 1
         self:cancel(self.list_request)
         self:cancel_list_check()
@@ -254,11 +296,28 @@ return function(Session, scratch, replace, valid)
         else
           self:close()
         end
-      end, { buffer = self.list_buf, desc = 'Tatara: cancel PR selection' })
-      self:map(self.list_buf, 'n', 'open', function()
-        local item = self.item_rows[api.nvim_win_get_cursor(0)[1]]
+      end
+      vim.keymap.set('n', '<Esc>', back, { buffer = self.list_buf, desc = 'Tatara: cancel item selection' })
+      local function open_selected()
+        local item = self.item_rows[api.nvim_win_get_cursor(self.files_win)[1]]
         if item then
           self:open_item(item.id.number, item.kind)
+        end
+      end
+      self:map(self.list_buf, 'n', 'open', open_selected)
+      self:map(self.list_buf, 'n', 'find_files', function()
+        local version, current_kind = self.list_generation, self.list_kind
+        vim.ui.input({ prompt = t('GitHub search query') .. ': ', default = self.forge_query }, function(value)
+          if value == nil or self.closed or self.mode ~= 'list' or self.list_generation ~= version
+            or api.nvim_get_current_tabpage() ~= self.tab or api.nvim_get_current_buf() ~= self.list_buf then
+            return
+          end
+          self:list({ kind = current_kind, query = vim.trim(value) })
+        end)
+      end)
+      self:map(self.list_buf, 'n', 'clear_search', function()
+        if self.forge_query ~= '' then
+          self:list({ query = '' })
         end
       end)
       self:map(self.list_buf, 'n', 'more', function()
@@ -267,17 +326,13 @@ return function(Session, scratch, replace, valid)
         end
       end)
       self:map(self.list_buf, 'n', 'kind', function()
-        self:list({ kind = kind == 'issue' and 'pullRequest' or 'issue' })
+        self:list({ kind = self.list_kind == 'issue' and 'pullRequest' or 'issue' })
       end)
       local function move(delta)
         local row = api.nvim_win_get_cursor(self.files_win)[1]
-        local current = 1
-        for index, start in ipairs(self.item_offsets) do
-          if start <= row then
-            current = index
-          end
-        end
-        local next_index = math.max(1, math.min(#self.item_offsets, current + delta))
+        local item = self.item_rows[row]
+        local current = item and self.item_indices[item.id.number] or 0
+        local next_index = math.max(1, math.min(#self.item_offsets, current + delta * vim.v.count1))
         if self.item_offsets[next_index] then
           api.nvim_win_set_cursor(self.files_win, { self.item_offsets[next_index], 0 })
           self:preview_selected_item()
@@ -306,19 +361,16 @@ return function(Session, scratch, replace, valid)
       if not keep_focus then
         api.nvim_set_current_win(self.files_win)
       end
-      local selected_row = self.item_offsets[1] or 1
-      if selected then
-        for index, item in ipairs(self.items) do
-          if item.id.number == selected then
-            selected_row = self.item_offsets[index]
-            break
-          end
-        end
-      end
+      local selected_row = self.item_offsets[self.item_indices[selected] or 1] or 1
+      self.selection_range = nil
+      api.nvim_buf_clear_namespace(self.list_buf, self.namespace, 0, -1)
+      require('tatara.presentation').items(self, lines)
       api.nvim_win_set_cursor(self.files_win, { selected_row, 0 })
       require('tatara.loading').refresh(self)
       self:layout()
       self:preview_selected_item()
+      self:map(self.selection_preview_buf, 'n', 'open', open_selected)
+      vim.keymap.set('n', '<Esc>', back, { buffer = self.selection_preview_buf, desc = 'Tatara: cancel item selection' })
       if preview_view and self.preview_selected == selected then
         api.nvim_win_call(self.right_win, function()
           vim.fn.winrestview(preview_view)
@@ -373,8 +425,9 @@ return function(Session, scratch, replace, valid)
   end
   function Session:selection_lines(item)
     local lines = self:summary_lines(item)
+    local summary_end = #lines
     vim.list_extend(lines, vim.split('\n' .. (item.body or ''), '\n', { plain = true }))
-    return lines
+    return lines, summary_end
   end
   function Session:preview_selected_item()
     if self.mode ~= 'list' or not valid(self.files_win) then
@@ -387,23 +440,39 @@ return function(Session, scratch, replace, valid)
     self.preview_selected = item and item.id.number
     local buf = self.selection_preview_buf or scratch('tatara://' .. self.id .. '/pull-request-preview', 'markdown')
     self.selection_preview_buf = buf
-    replace(buf, item and self:selection_lines(item) or { t('No matches.') })
+    local lines, summary_end
+    if item then
+      lines, summary_end = self:selection_lines(item)
+    else
+      lines = empty_preview(self)
+    end
+    replace(buf, lines)
     self.applying_file = true
-    api.nvim_win_set_buf(self.right_win, buf)
+    if api.nvim_win_get_buf(self.right_win) ~= buf then
+      api.nvim_win_set_buf(self.right_win, buf)
+    end
+    api.nvim_win_set_cursor(self.right_win, { 1, 0 })
     self.applying_file = false
     vim.wo[self.right_win].number = false
     vim.wo[self.right_win].relativenumber = false
     vim.wo[self.right_win].wrap = true
     vim.wo[self.right_win].scrollbind = false
+    self.content_titles = nil
     self.content_title = item and '#' .. item.id.number .. ' · ' .. t('Preview') or t('Preview')
     self:layout()
     require('tatara.prose').render(buf, self.right_win)
-    require('tatara.chrome').refresh(self, true)
+    require('tatara.presentation').summary(buf, summary_end or 1)
     local ns = self.namespace
-    api.nvim_buf_clear_namespace(self.list_buf, ns, 0, -1)
-    for row, entry in pairs(self.item_rows) do
-      if entry.id.number == self.preview_selected then
-        api.nvim_buf_set_extmark(self.list_buf, ns, row - 1, 0, { line_hl_group = 'TataraSelected' })
+    if self.selection_range then
+      api.nvim_buf_clear_namespace(self.list_buf, ns, self.selection_range[1] - 1, self.selection_range[2])
+      self.selection_range = nil
+    end
+    if item then
+      local index = self.item_indices[item.id.number]
+      local first, last = self.item_offsets[index], self.item_ends[index]
+      self.selection_range = { first, last }
+      for row = first, last do
+        api.nvim_buf_set_extmark(self.list_buf, ns, row - 1, 0, { line_hl_group = 'TataraTreeSelection' })
       end
     end
   end
@@ -421,9 +490,11 @@ return function(Session, scratch, replace, valid)
     if not query and require('tatara.picker').content(self, mode) then
       return
     end
-    local head, number = self:revision().head, self.detail.item.id.number
+    local head, base, number = self:revision().head, self:revision().mergeBase, self.detail.item.id.number
+    local view = self.file_generation
     local function search(value)
-      if value == nil or self.closed or head ~= self:revision().head or number ~= self.detail.item.id.number then
+      if value == nil or self.closed or head ~= self:revision().head or base ~= self:revision().mergeBase
+        or number ~= self.detail.item.id.number or view ~= self.file_generation or api.nvim_get_current_tabpage() ~= self.tab then
         return
       end
       self:cancel(self.search_request)
@@ -436,7 +507,7 @@ return function(Session, scratch, replace, valid)
           if generation ~= self.search_generation then
             return
           end
-          self:present_file_view(self.file_generation, function()
+          self:present_file_view(view, function()
             if generation == self.search_generation then
               require('tatara.search_results').open(self, items, t('Search file contents') .. ' · ' .. value)
             end

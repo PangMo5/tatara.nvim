@@ -53,6 +53,11 @@ function M.open(s, items, title)
       matches[#matches + 1] = item
     end
   end
+  if #matches == 0 then
+    local config = require('tatara.config')
+    config.notify(config.text('No matches.'))
+    return
+  end
   local buf = api.nvim_create_buf(false, true)
   api.nvim_buf_set_name(buf, 'tatara://' .. s.id .. '/search/' .. tostring(vim.uv.hrtime()))
   local head, merge_base, number = s:revision().head, s:revision().mergeBase, s.detail.item.id.number

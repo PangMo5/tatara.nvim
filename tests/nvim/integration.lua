@@ -345,6 +345,9 @@ local function run()
   assert(api.nvim_tabpage_is_valid(original_tab) and #api.nvim_tabpage_list_wins(original_tab) == #original_windows)
   assert(lines(original) == 'User work must remain intact' and vim.bo[original].modified, 'Plugin modified user work')
   assert(not vim.bo[buf].readonly and vim.bo[buf].modifiable, 'Plugin did not restore existing buffer options')
+  assert(not api.nvim_buf_is_loaded(buf), 'A hidden demo source outlived its temporary repository')
+  vim.cmd.checktime()
+  assert(not vim.fn.execute('messages'):find('E211:', 1, true), 'Closing the demo left a missing file prompt')
   assert(vim.deep_equal(diagnostic_config, vim.diagnostic.config()))
   print(
     'Neovim integration passed: immutable native buffers, editor worktree leases, user LSP references and diagnostics, jumplist restoration, drafts and previews; no forge writes.'

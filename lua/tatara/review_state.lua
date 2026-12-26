@@ -267,12 +267,13 @@ return function(Session)
       t('File comment') .. ' · ' .. path,
       true,
       function(body, close)
+        local tick = api.nvim_buf_get_changedtick(editor)
         self:call(
           'review.preview',
           { single = true, fileComment = { path = path, body = body }, head = head, number = number, mergeBase = base },
           function(value)
-            if not editor or not api.nvim_buf_is_valid(editor) then
-              return
+            if not editor or not api.nvim_buf_is_valid(editor) or api.nvim_buf_get_changedtick(editor) ~= tick then
+              return self:dismiss_preview(value)
             end
             close()
             self:preview(value)
@@ -329,6 +330,7 @@ return function(Session)
   end
   function Session:saved_reviews()
     local generation = self.file_generation
+    local origin = self.mode == 'saved_reviews' and self.saved_reviews_origin or require('tatara.forms').origin(self)
     self:call('review.sessions', {}, function(items)
       if generation ~= self.file_generation or api.nvim_get_current_tabpage() ~= self.tab then
         return
@@ -351,11 +353,17 @@ return function(Session)
         end
       end
       if #items == 0 then
-        lines[#lines + 1] = t('No matches.')
+        lines[#lines + 1] = t('No saved reviews.')
       end
+      self.saved_reviews_origin = origin
       self:document(lines, 'saved_reviews')
       local buf = api.nvim_win_get_buf(self.right_win)
       vim.wo[self.right_win].winbar = ' ' .. t('Saved reviews')
+      vim.wo[self.right_win].cursorline = #items > 0
+      api.nvim_win_set_cursor(self.right_win, { math.min(3, #lines), 0 })
+      vim.keymap.set('n', '<Esc>', function()
+        require('tatara.forms').restore(self, origin)
+      end, { buffer = buf, desc = 'Tatara: return from saved reviews' })
       vim.keymap.set('n', '<CR>', function()
         local item = rows[api.nvim_win_get_cursor(0)[1]]
         if not item then
@@ -393,7 +401,8 @@ return function(Session)
         if not item then
           return
         end
-        self:select({ t('Delete'), t('Cancel') }, {
+        local version = self.file_generation
+        self:select({ t('Cancel'), t('Delete') }, {
           prompt = t('Saved reviews')
             .. ' · '
             .. (self.opts.local_base and t('Local review') or ('#' .. item.identity.number))
@@ -405,7 +414,8 @@ return function(Session)
             .. item.drafts,
           kind = 'tatara.forget_review',
         }, function(action)
-          if action == t('Delete') then
+          if action == t('Delete') and version == self.file_generation and api.nvim_get_current_buf() == buf
+            and rows[api.nvim_win_get_cursor(0)[1]] == item then
             self:call('review.forget', { id = item.id, updatedAt = item.updatedAt }, function(state)
               self:apply_review_state(state)
               if

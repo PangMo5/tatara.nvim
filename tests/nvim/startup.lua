@@ -121,6 +121,101 @@ local function run()
   assert(T.get_context().selection.query == 'is:open label:"bug"')
   T.close()
 
+  local personal_tab = api.nvim_get_current_tabpage()
+  T.open({ list = true })
+  transport:complete('initialize', { repository = 'github.com/owner/repo' })
+  local review_tab = api.nvim_get_current_tabpage()
+  api.nvim_set_current_tabpage(personal_tab)
+  local first = vim.deepcopy(fresh.items[1])
+  local second = vim.deepcopy(first)
+  second.id.number, second.title = 43, 'Another item'
+  transport:complete('pulls', { items = { first, second }, nextPage = 2 })
+  assert(api.nvim_get_current_tabpage() == personal_tab, 'An inactive list stole the editor tab')
+  api.nvim_set_current_tabpage(review_tab)
+  assert(vim.wait(1000, function() return T.get_context().view == 'list' end))
+  local function action(lhs)
+    local map = vim.fn.maparg(lhs, 'n', false, true)
+    assert(map.callback, 'Missing ' .. lhs)
+    map.callback()
+  end
+  action('j')
+  assert(T.get_context().selection.preview == 43)
+  action('L')
+  assert(transport.pending[transport.next_id].params.page == 2)
+  local repeated, third = vim.deepcopy(second), vim.deepcopy(second)
+  repeated.title = 'Moved on the next page'
+  third.id.number = 44
+  transport:complete('pulls', { items = { repeated, third } })
+  assert(T.get_context().selection.count == 3 and T.get_context().selection.preview == 43)
+  assert(vim.fn.getline('.'):find(repeated.title, 1, true), 'Overlapping pages duplicated or lost the selected PR')
+  action('j')
+  assert(T.get_context().selection.preview == 44)
+  action('I')
+  assert(transport.pending[transport.next_id].params.kind == 'issue')
+  local issue = vim.deepcopy(first)
+  issue.kind = 'issue'
+  transport:complete('pulls', { items = { issue } })
+  assert(vim.wo.winbar:find('Issues', 1, true))
+  action('I')
+  assert(transport.pending[transport.next_id].params.kind == 'pullRequest')
+  transport:complete('pulls', fresh)
+  local input, answer = vim.ui.input
+  vim.ui.input = function(_, done)
+    answer = done
+  end
+  action('/')
+  answer('  is:open label:"needs review"   ')
+  assert(transport.pending[transport.next_id].params.query == 'is:open label:"needs review"')
+  transport:complete('pulls', { items = {} })
+  local empty = api.nvim_win_get_buf(T.get_context().windows.right)
+  assert(table.concat(api.nvim_buf_get_lines(empty, 0, -1, false), '\n'):find('Clear search', 1, true))
+  action('/')
+  local delayed = answer
+  action('<BS>')
+  assert(transport.pending[transport.next_id].params.query == '')
+  transport:complete('pulls', fresh)
+  delayed('late answer')
+  assert(next(transport.pending) == nil and T.get_context().selection.query == '')
+  vim.ui.input = input
+  action('f')
+  local custom = { id = 'custom:1', name = 'Saved user query', query = 'draft:true' }
+  transport:complete('filters', { presets = { options.presets[1], custom }, labels = { 'bug' } })
+  local query = api.nvim_get_current_buf()
+  local labels, presets
+  for _, window in ipairs(api.nvim_tabpage_list_wins(0)) do
+    local name = api.nvim_buf_get_name(api.nvim_win_get_buf(window))
+    if name:match('filter%-labels$') then
+      labels = window
+    elseif name:match('filter%-presets$') then
+      presets = window
+    end
+  end
+  api.nvim_set_current_win(assert(labels))
+  action('<CR>')
+  api.nvim_buf_set_lines(query, 0, -1, false, { 'is:merged' })
+  transport:complete('filter.label', 'label:"bug"')
+  assert(api.nvim_buf_get_lines(query, 0, 1, false)[1] == 'is:merged', 'Late toggle overwrote an edit')
+  api.nvim_set_current_win(assert(presets))
+  local original_select, confirm = vim.ui.select
+  vim.ui.select = function(choices, opts, done)
+    assert(opts.kind == 'tatara.delete_preset' and opts.prompt:find(custom.name, 1, true))
+    assert(choices[1] == 'Cancel')
+    confirm = done
+  end
+  action('d')
+  assert(not confirm, 'A built-in preset can be deleted')
+  api.nvim_win_set_cursor(0, { 2, 0 })
+  action('d')
+  confirm('Cancel', 1)
+  assert(not next(transport.pending))
+  action('d')
+  confirm('Delete', 2)
+  assert(transport:complete('filter.delete', true).id == custom.id)
+  transport:complete('filters', options)
+  vim.ui.select = original_select
+  action('<Esc>')
+  T.close()
+
   T.open({ number = 404 })
   transport:complete('initialize', { repository = 'github.com/owner/repo' })
   transport:complete('open', nil, {

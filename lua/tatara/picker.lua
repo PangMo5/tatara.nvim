@@ -206,7 +206,9 @@ function M.pulls(session, items, cached, accept)
       name = title,
       items = values,
       preview = function(buf, value)
-        api.nvim_buf_set_lines(buf, 0, -1, false, session:selection_lines(value.item))
+        local lines, summary_end = session:selection_lines(value.item)
+        api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+        require('tatara.presentation').summary(buf, summary_end)
         local state = pick.get_picker_state()
         if state then
           require('tatara.prose').render(buf, state.windows.main)
@@ -222,15 +224,24 @@ end
 function M.files(session)
   local owner_head, owner_base, owner_number =
     session:revision().head, session:revision().mergeBase, session.detail.item.id.number
+  local origin, origin_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  local generation = session.file_generation
   local function owned()
-    return not session.closed
+    return not session.closed and not session.opening and generation == session.file_generation
       and owner_head == session:revision().head
       and owner_base == session:revision().mergeBase
       and owner_number == session.detail.item.id.number
   end
+  local function current()
+    return owned() and api.nvim_get_current_win() == origin and api.nvim_get_current_buf() == origin_buf
+  end
   local paths, indices = {}, {}
   for i, file in ipairs(session:visible_files()) do
     paths[i], indices[file.path] = file.path, i
+  end
+  if #paths == 0 then
+    C.notify(C.text('No matches.'))
+    return
   end
   local function request(query, done, failed)
     return session:call('search.files', { query = query, paths = session:search_paths() }, function(items)
@@ -250,7 +261,7 @@ function M.files(session)
         end
       end,
     }, function(path)
-      if path and owned() then
+      if path and indices[path] and current() and session:file_visible(path) then
         session:open_file(path)
       end
     end)
@@ -259,7 +270,6 @@ function M.files(session)
   local pick = not C.get().select and rawget(_G, 'MiniPick')
   if pick then
     local generation, pending, preview, hits = 0, nil, nil, {}
-    local origin = api.nvim_get_current_win()
     local chosen, destination
     local function active(epoch)
       local opts = pick.get_picker_opts()
@@ -330,10 +340,17 @@ function M.files(session)
   -- The standard provider is always available; custom providers can implement
   -- the asynchronous query contract without a mandatory picker dependency.
   vim.ui.input({ prompt = C.text('Find files') .. ': ' }, function(query)
-    if query == nil or not owned() then
+    if query == nil or not current() then
       return
     end
     request(query, function(items)
+      if not current() then
+        return
+      end
+      if #items == 0 then
+        C.notify(C.text('No matches.'))
+        return
+      end
       session:select(items, {
         prompt = C.text('Find files'),
         kind = 'tatara.files',
@@ -341,7 +358,7 @@ function M.files(session)
           return item.path
         end,
       }, function(item)
-        if item and not session.closed then
+        if item and current() and session:file_visible(item.path) then
           session:open_file(item.path)
         end
       end)

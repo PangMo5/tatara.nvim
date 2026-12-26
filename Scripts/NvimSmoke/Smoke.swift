@@ -26,7 +26,9 @@ struct Smoke {
     let backend = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
     let nvim = URL(fileURLWithPath: CommandLine.arguments[2]).standardizedFileURL
     let socket = FileManager.default.temporaryDirectory.appendingPathComponent("tatara-pty-\(UUID()).sock")
-    let artifacts = root.appendingPathComponent(".artifacts/neovim-pty")
+    let captureRoot = ProcessInfo.processInfo.environment["TATARA_SMOKE_OUTPUT"]
+      .map { URL(fileURLWithPath: $0) } ?? root.appendingPathComponent(".artifacts")
+    let artifacts = captureRoot.appendingPathComponent("neovim-pty")
     let t = try PTY(
       binary: nvim,
       arguments: [
@@ -124,7 +126,7 @@ struct Smoke {
     ]
     try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
       .write(to: artifacts.appendingPathComponent("latency.json"))
-    try launcher(backend, nvim: nvim, root: root)
+    try launcher(backend, nvim: nvim, root: root, output: captureRoot)
     print(
       "Release Neovim PTY passed: combined root, native source/window movement, local comment, exact write preview, narrow unified source and clean exit; no forge writes."
     )
@@ -193,7 +195,7 @@ struct Smoke {
     }
   }
 
-  static func launcher(_ backend: URL, nvim: URL, root: URL) throws {
+  static func launcher(_ backend: URL, nvim: URL, root: URL, output: URL) throws {
     let fm = FileManager.default
     let fixture = fm.temporaryDirectory.appendingPathComponent("tatara-launcher-\(UUID())")
     let config = fixture.appendingPathComponent("config/nvim")
@@ -225,7 +227,7 @@ struct Smoke {
         "TATARA_LAUNCH_RESULT": result.path,
       ],
       cwd: root,
-      artifacts: root.appendingPathComponent(".artifacts/neovim-launcher-pty"),
+      artifacts: output.appendingPathComponent("neovim-launcher-pty"),
     )
     defer { t.close() }
     try t.wait("Keep review navigation within bounds")

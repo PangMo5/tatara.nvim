@@ -652,6 +652,40 @@
         }
       }
     },
+    "Check GitHub before submitting again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check GitHub before submitting again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再送信する前に GitHub で結果を確認してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다시 제출하기 전에 GitHub에서 결과를 확인해 주세요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再次提交前，请在 GitHub 上确认结果。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再次送出前，請先在 GitHub 查看結果。"
+          }
+        }
+      }
+    },
     "Check your configuration.": {
       "extractionState": "manual",
       "localizations": {
@@ -3198,6 +3232,74 @@
         }
       }
     },
+    "Finish or close modified review buffers before closing this review.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finish or close modified review buffers before closing this review."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このレビューを閉じる前に、編集内容を保存するか編集画面を閉じてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 리뷰를 닫기 전에 변경한 내용을 저장하거나 편집 창을 닫아 주세요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先保存编辑内容或关闭编辑窗口，再关闭此评审。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請先儲存編輯內容或關閉編輯視窗，再關閉此審查。"
+          }
+        }
+      }
+    },
+    "Finish or close modified review buffers before switching pull requests.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finish or close modified review buffers before switching pull requests."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "次のプルリクエストに切り替える前に、編集内容を保存するか編集画面を閉じてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 풀 리퀘스트로 이동하기 전에 변경한 내용을 저장하거나 편집 창을 닫아 주세요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先保存编辑内容或关闭编辑窗口，再切换拉取请求。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請先儲存編輯內容或關閉編輯視窗，再切換拉取請求。"
+          }
+        }
+      }
+    },
     "Finish review": {
       "localizations": {
         "en": {
@@ -5580,6 +5682,74 @@
         }
       }
     },
+    "No reviews yet.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No reviews yet."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "まだレビューはありません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아직 리뷰가 없어요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无评审。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前沒有審查。"
+          }
+        }
+      }
+    },
+    "No saved reviews.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No saved reviews."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存したレビューはありません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장된 리뷰가 없어요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有保存的评审。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有已儲存的審查。"
+          }
+        }
+      }
+    },
     "No word at cursor.": {
       "extractionState": "manual",
       "localizations": {
@@ -7470,6 +7640,40 @@
         }
       }
     },
+    "Remove pending comment": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove pending comment"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留中のコメントを削除"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작성 중인 댓글 삭제"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除待提交的评论"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除待送出的留言"
+          }
+        }
+      }
+    },
     "Remove reaction": {
       "localizations": {
         "en": {
@@ -9079,6 +9283,40 @@
         }
       }
     },
+    "Show reviewed files": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show reviewed files"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認済みのファイルを表示"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "검토한 파일 표시"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示已审阅的文件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顯示已審閱的檔案"
+          }
+        }
+      }
+    },
     "Sign in with gh auth login, then refresh.": {
       "extractionState": "manual",
       "localizations": {
@@ -9835,6 +10073,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "這些內容將發布到 GitHub。"
+          }
+        }
+      }
+    },
+    "Toggle label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle label"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ラベルの切り替え"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "라벨 전환"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换标签"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切換標籤"
           }
         }
       }

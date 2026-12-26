@@ -65,9 +65,24 @@ function M.files(s)
     M.file(s, row)
   end
 end
-function M.summary(buf, item)
+function M.items(s, lines)
+  local buf = s.list_buf
   api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-  for row, text in ipairs(api.nvim_buf_get_lines(buf, 0, -1, false)) do
+  for index, item in ipairs(s.items) do
+    local first = s.item_offsets[index]
+    local state = item.isDraft and 'TataraWarning' or item.state == 'merged' and 'TataraAction'
+      or item.state == 'closed' and 'TataraNegative' or 'TataraPositive'
+    mark(buf, first - 1, 0, lines[first]:find(' ', 1, true) - 1, state)
+    matches(buf, first - 1, lines[first], '#%d+', 'TataraAction')
+    matches(buf, first, lines[first + 1], '@[%w_%-]+', 'TataraPath')
+    if s.item_ends[index] > first + 1 then
+      mark(buf, first + 1, 0, #lines[first + 2], 'TataraMuted')
+    end
+  end
+end
+function M.summary(buf, end_row)
+  api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+  for row, text in ipairs(api.nvim_buf_get_lines(buf, 0, end_row or -1, false)) do
     if row == 1 then
       mark(buf, row - 1, 0, #text, 'TataraTitle')
       matches(buf, row - 1, text, '^#%d+', 'TataraAction')

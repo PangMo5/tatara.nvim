@@ -77,6 +77,7 @@ local defaults = {
     files = 'gF',
     close = 'q',
     find_files = '/',
+    clear_search = '<BS>',
     grep = 'g/',
     search_results = '<C-q>',
     comments = 'gc',

@@ -355,7 +355,8 @@ return function(Session, scratch, replace, valid)
         .. t('Comments')
         .. ' '
         .. count(detail and #detail.comments or info.commentCount)
-        .. (#self.draft > 0 and (' · ' .. t('Pending') .. ' ' .. #self.draft) or '')
+        .. (self.detail and self.detail.item.id.number == item.id.number and self.detail.item.kind == item.kind
+          and #self.draft > 0 and (' · ' .. t('Pending') .. ' ' .. #self.draft) or '')
       lines[#lines + 1] = '+'
         .. count(info.additions)
         .. ' −'
@@ -402,7 +403,8 @@ return function(Session, scratch, replace, valid)
       end)
       self.narrow = narrow
     end
-    local summary_height = math.max(3, math.min(10, math.floor((vim.o.lines - 4) / 4)))
+    local summary_height = narrow and math.max(2, math.min(5, math.floor((vim.o.lines - 4) / 5)))
+      or math.max(3, math.min(10, math.floor((vim.o.lines - 4) / 4)))
     if valid(self.summary_win) then
       if moved then
         api.nvim_win_set_config(self.summary_win, { split = 'above', win = self.files_win })
@@ -412,11 +414,12 @@ return function(Session, scratch, replace, valid)
       end
     end
     if narrow then
-      if moved or self.layout_files ~= self.files_win or summary_changed or resized then
-        api.nvim_win_set_height(
-          self.files_win,
-          math.max(3, math.floor((vim.o.lines - 4) / 2) - (valid(self.summary_win) and summary_height + 1 or 0))
-        )
+      local file_rows = api.nvim_buf_line_count(api.nvim_win_get_buf(self.files_win))
+      local available = math.floor((vim.o.lines - 4) / 2) - (valid(self.summary_win) and summary_height + 1 or 0)
+      local height = math.max(3, math.min(available, file_rows + 1))
+      if moved or self.layout_files ~= self.files_win or summary_changed or resized or height ~= self.files_height then
+        api.nvim_win_set_height(self.files_win, height)
+        self.files_height = height
       end
       if valid(self.left_win) and (moved or self.layout_left ~= self.left_win) then
         api.nvim_win_set_config(self.left_win, { split = 'above', win = self.right_win })
@@ -469,7 +472,7 @@ return function(Session, scratch, replace, valid)
     end
     if valid(self.summary_win) then
       replace(self.summary_buf, self:summary_lines(self.detail.item, self.detail))
-      require('tatara.presentation').summary(self.summary_buf, self.detail.item)
+      require('tatara.presentation').summary(self.summary_buf)
       vim.wo[self.summary_win].winbar = ' '
         .. self:summary_title()
         .. (self.opts.local_base and '' or (' · #' .. self.detail.item.id.number))
@@ -527,6 +530,18 @@ return function(Session, scratch, replace, valid)
         end
         hidden = hidden or (directory and self.collapsed[path])
         parent, depth = path, depth + 1
+      end
+    end
+    if #visible_files == 0 then
+      lines[#lines + 1] = t(#self.detail.files > 0 and 'No matches.' or 'No changed files.')
+      if #self.detail.files > 0 then
+        local keys = C.get().keymaps
+        if keys.filter_files then
+          lines[#lines + 1] = keys.filter_files .. ' · ' .. t('File filters')
+        end
+        if (self.file_filter or C.get().files).hide_reviewed and keys.hide_reviewed then
+          lines[#lines + 1] = keys.hide_reviewed .. ' · ' .. t('Show reviewed files')
+        end
       end
     end
     self.rows = nodes
@@ -703,13 +718,11 @@ return function(Session, scratch, replace, valid)
       return
     end
     local metadata = enum(self.detail.metadata, 'github')
-    local lines = { '# ' .. t('Checks'), '' }
-    vim.list_extend(lines, list(metadata.checks))
-    vim.list_extend(lines, { '', '# ' .. t('Review'), '' })
-    vim.list_extend(lines, list(metadata.reviews))
-    if #list(metadata.checks) == 0 then
-      table.insert(lines, 3, t('Not reported'))
-    end
+    local checks, reviews = list(metadata.checks), list(metadata.reviews)
+    local lines = { '# ' .. t('Checks') .. ' · ' .. #checks, '' }
+    vim.list_extend(lines, #checks == 0 and { t('No checks reported.') } or checks)
+    vim.list_extend(lines, { '', '# ' .. t('Review') .. ' · ' .. #reviews, '' })
+    vim.list_extend(lines, #reviews == 0 and { t('No reviews yet.') } or reviews)
     self:document(lines, 'checks')
   end
   function Session:document(lines, mode)
@@ -1115,6 +1128,9 @@ return function(Session, scratch, replace, valid)
     if self.opts.local_base then
       return { { 'overview', 'Overview' }, { 'diff', 'Diff' }, { 'discussion', 'Local comments' } }
     end
+    if self.detail and self.detail.item.kind == 'issue' then
+      return { { 'overview', 'Overview' }, { 'discussion', 'Discussion' } }
+    end
     return { { 'overview', 'Overview' }, { 'diff', 'Diff' }, { 'discussion', 'Discussion' }, { 'checks', 'Checks' } }
   end
   function Session:current_view()
@@ -1155,7 +1171,14 @@ return function(Session, scratch, replace, valid)
       C.notify(t('Submitting…'))
       return
     end
-    if self.opts.local_base and (self.form or (self.inline_editor and valid(self.inline_editor.win))) then
+    if self.mode == 'list' then
+      self:list({ fresh = true })
+      return
+    end
+    if not self.detail or self.opening then
+      return
+    end
+    if self.form or (self.inline_editor and valid(self.inline_editor.win)) then
       C.notify(t('Close the comment editor before refreshing.'), vim.log.levels.WARN)
       return
     end
@@ -1164,7 +1187,8 @@ return function(Session, scratch, replace, valid)
     local mode, path = self.mode, self.path
     local source = self:source_at_cursor()
     local line = source and (source.line or api.nvim_win_get_cursor(0)[1])
-    self:call('refresh', {}, function(detail)
+    self:cancel(self.refresh_request)
+    self.refresh_request = self:call('refresh', {}, function(detail)
       self.detail = detail
       self.cache_state = nil
       self.draft = detail.drafts or {}
@@ -1178,6 +1202,10 @@ return function(Session, scratch, replace, valid)
         self:combined()
       elseif mode == 'checks' then
         self:checks()
+      elseif mode == 'discussion' then
+        self:discussion()
+      elseif mode == 'saved_reviews' then
+        self:saved_reviews()
       elseif path and (mode == 'diff' or mode == 'unified') then
         if vim.iter(detail.files):any(function(file)
           return file.path == path

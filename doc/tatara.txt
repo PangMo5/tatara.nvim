@@ -2,18 +2,18 @@
 
 INSTALLATION                                                   *tatara-install*
 
-Tatara requires Neovim nightly (0.13+), macOS 15+, Xcode 27.2 with Swift 6.4.2
+Tatara requires Neovim nightly (0.13+), macOS 27+, Xcode 27.3 with Swift 6.4.4
 for the build, and git, gh, and difft on PATH. Authenticate gh before reviewing
 a real pull request.
 
 vim.pack with manifest support builds the backend at install and update. >lua
   vim.pack.add({
     'https://github.com/OXY2DEV/markview.nvim',
-    { src = 'https://github.com/PangMo5/tatara.nvim', version = 'main' },
+    { src = 'https://github.com/PangMo5/tatara.nvim', version = 'pangmo5/personal-macos27' },
   })
 <
 lazy.nvim runs the same build from the plugin checkout. Add this spec. >lua
-  { 'PangMo5/tatara.nvim', branch = 'main', cmd = 'Tatara', opts = {} }
+  { 'PangMo5/tatara.nvim', branch = 'pangmo5/personal-macos27', cmd = 'Tatara', opts = {} }
 <
 Lazy installs Markview from the Tatara package spec. If you load a local
 checkout or use the terminal launcher, keep Markview in your Neovim config.
@@ -25,7 +25,7 @@ the standalone launcher and native start package. Use one loading method per
 Neovim configuration. Run `:Tatara demo` and `:checkhealth tatara` to verify.
 
 Full installation guide:
-https://github.com/PangMo5/tatara.nvim/blob/main/docs/INSTALL.md
+https://github.com/PangMo5/tatara.nvim/blob/pangmo5/personal-macos27/docs/INSTALL.md
 
 SETUP                                                            *tatara-setup*
 
@@ -145,8 +145,11 @@ returns no locations, available semantic locations in the current file appear
 under a file-scoped title.
 The top bar marks cached review data while Tatara checks GitHub. When an update
 is available, click the badge or run :Tatara refresh to load it.
-The summary stays above Files. Detailed PR/issue selectors use native metadata
-search; f edits forge filters, L loads another page and I switches item kinds.
+The summary stays above Files. In a detailed PR or issue list, / edits the
+GitHub query and Backspace (clear_search) clears it. Use f for filters,
+L for another page and I to switch between pull requests and issues.
+Overlap between pages preserves the current item and its preview.
+An empty content search leaves the existing location list and focus intact.
 
 Write an anchored Markdown composer with :write to save a local draft
 and return to source. <LocalLeader>p / :Tatara post_comment previews one published
@@ -157,8 +160,13 @@ read-only preview and Enter confirmation, bound to the reviewed revision/account
 A consumed preview is never retried automatically, including after a failure.
 R opens a summary editor, visible event choices and a pending-comment window.
 Use g1/g2/g3 or the header to choose Comment/Approve/Request changes. In pending
-comments, Enter edits, d removes and o opens source. Preview/Back keeps text and
-event selection. f opens query, presets and labels together in real splits.
+comments, Enter edits, d asks before removing and o opens source. Preview/Back
+keeps text and event selection. The preview shows the posting account,
+repository and revision. Leaving a preview discards its confirmation token.
+f opens the query, presets and labels together in real splits. Enter toggles
+a label. A check mark shows labels in the query. Press d on a custom preset
+to confirm its deletion. Saved reviews also ask before deleting. Esc returns
+to the previous review view.
 Saved inline drafts, summary/event and file/hunk marks survive editor restarts
 at the exact account/repository/PR/merge-base/head. :write is the save boundary;
 unfinished composer text remains session-local. Old revisions are never silently

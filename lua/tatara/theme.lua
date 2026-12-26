@@ -4,7 +4,7 @@ local M = {}
 local colors = {
   mocha = {
     text = '#cdd6f4',
-    muted = '#7f849c',
+    muted = '#a6adc8',
     border = '#6c7086',
     accent = '#b4befe',
     blue = '#89b4fa',
@@ -16,7 +16,7 @@ local colors = {
   },
   macchiato = {
     text = '#cad3f5',
-    muted = '#8087a2',
+    muted = '#a5adcb',
     border = '#6e738d',
     accent = '#b7bdf8',
     blue = '#8aadf4',
@@ -28,7 +28,7 @@ local colors = {
   },
   frappe = {
     text = '#c6d0f5',
-    muted = '#838ba7',
+    muted = '#b5bfe2',
     border = '#737994',
     accent = '#babbf1',
     blue = '#8caaee',
@@ -40,7 +40,7 @@ local colors = {
   },
   latte = {
     text = '#4c4f69',
-    muted = '#8c8fa1',
+    muted = '#5c5f77',
     border = '#9ca0b0',
     accent = '#7287fd',
     blue = '#1e66f5',
@@ -102,7 +102,7 @@ function M.apply(force)
     Editor = { fg = p.text, bg = p.surface },
     FloatBorder = { fg = p.accent, bg = p.surface },
     FloatTitle = { fg = p.accent, bg = p.surface, bold = true },
-    TreeSelection = { fg = p.text, bg = p.surface },
+    TreeSelection = { bg = p.surface },
     Positive = { fg = p.green },
     Negative = { fg = p.red },
     Warning = { fg = p.peach },

@@ -3,6 +3,7 @@
 -- Same-task workflow acceptance, not a command-presence checklist.
 local api, T, D = vim.api, require('tatara'), require('tatara.diff')
 local errors, events = {}, {}
+local confirm_remove = false
 local original = api.nvim_get_current_buf()
 api.nvim_buf_set_lines(original, 0, -1, false, { 'Unsaved user work' })
 vim.o.cmdheight = 0
@@ -60,6 +61,12 @@ T.setup({
     end
   end,
   select = function(items, opts, done)
+    if opts.kind == 'tatara.remove_draft' then
+      assert(items[1] == 'Cancel' and items[2] == 'Remove' and opts.prompt:find('ReviewQueue.swift', 1, true))
+      local index = confirm_remove and 2 or 1
+      done(items[index], index)
+      return
+    end
     assert(opts.kind == 'tatara.reactions', 'Core flow fell back to a selector: ' .. opts.kind)
     done(items[6], 6)
   end,
@@ -203,6 +210,8 @@ local function run()
     return text():find('This will be posted to GitHub.', 1, true)
   end)
   assert(text():find('APPROVE', 1, true) and text():find('Local draft from the inline editor', 1, true))
+  assert(text():find('@demo → github.com/example/reviews #42', 1, true), 'Missing exact account and destination')
+  assert(api.nvim_buf_get_lines(0, 1, 2, false)[1] == 'This will be posted to GitHub.')
   escape()
   assert(api.nvim_get_current_buf() == summary and text() == 'A native review summary', 'Back lost the editing buffer')
   T.drafts()
@@ -215,6 +224,9 @@ local function run()
     return vim.bo.buftype ~= 'acwrite'
   end)
   T.drafts()
+  action('d')
+  assert(T.get_context().review_progress.drafts == 1, 'Cancel removed a pending draft')
+  confirm_remove = true
   action('d')
   wait('last draft removed', function()
     return events.TataraDraftChanged.count == 0
@@ -243,7 +255,7 @@ local function run()
   api.nvim_win_set_cursor(labels, { 2, 0 })
   action('<CR>')
   wait('quoted label', function()
-    return text(query):find('label:"needs review"', 1, true)
+    return text(query):find('label:"needs review"', 1, true) and text():find('✓ needs review', 1, true)
   end)
   api.nvim_set_current_win(T.get_context().windows.right)
   vim.cmd.write()

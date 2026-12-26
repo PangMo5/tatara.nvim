@@ -42,6 +42,15 @@ extension Smoke {
         "local s=A.session(); return s and s.mode=='combined' and require('tatara.diff').document(vim.api.nvim_win_get_buf(s.right_win)) and not next(s.rpc.pending)",
       )
       try audit.capture("workspace")
+      if name == "wide" || name == "compact" {
+        for section in ["overview", "discussion", "checks"] {
+          try audit.lua("A.session():\(section)()")
+          try audit.wait(section, "return A.session().mode=='\(section)' and not next(A.session().rpc.pending)")
+          try audit.capture(section)
+        }
+        try audit.lua("A.session():combined()")
+        try audit.wait("return to diff", "return A.session().mode=='combined' and not next(A.session().rpc.pending)")
+      }
       try audit.lua("local s=A.session(); vim.api.nvim_set_current_win(s.right_win)")
       try audit.lua("""
         A.scroll_calls=0; A.scroll_events=0
@@ -173,6 +182,8 @@ extension Smoke {
       audit.terminal.key("A review from the visual audit.\u{1b}g2:write\r")
       try audit.wait("review preview", "return A.session().mode=='preview' and not next(A.session().rpc.pending)")
       try audit.capture("preview")
+      try expect(audit.terminal.text.contains("This will be posted to GitHub."), "The submission warning is outside the viewport.")
+      try expect(audit.terminal.text.contains("@demo"), "The preview must show the active GitHub account.")
       audit.terminal.key("\u{1b}")
       try audit.wait("review restored", "return A.session().mode=='review'")
       audit.terminal.key("\u{1b}")
@@ -250,6 +261,7 @@ extension Smoke {
       try audit.capture("notification")
       try audit.lua("require('tatara').close()")
       try audit.capture("restored-editor", chrome: false)
+      try expect(!audit.terminal.text.contains("E211:"), "The demo left a missing file prompt.")
       audit.terminal.key(":qa!\r")
       try audit.terminal.finish()
       print("UI audit passed: \(name), \(columns)x\(rows), \(user ? "user configuration" : "clean configuration").")

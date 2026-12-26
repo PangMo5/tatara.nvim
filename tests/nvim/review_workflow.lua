@@ -3,12 +3,13 @@
 
 local api, T, D = vim.api, require('tatara'), require('tatara.diff')
 local errors, events = {}, {}
-local comment_actions
+local comment_actions, notification
 T.setup({
   backend = vim.env.TATARA_TEST_BACKEND or vim.uv.cwd() .. '/.artifacts/products/release-arm64/tatara',
   layout = { stacked_below = 1 },
   reduce_motion = true,
   notify = function(message, level)
+    notification = message
     if level == vim.log.levels.ERROR then
       errors[#errors + 1] = message
     end
@@ -184,11 +185,14 @@ local function run()
     local doc = D.document(api.nvim_win_get_buf(T.get_context().windows.right))
     return doc and #doc.results == 0
   end)
+  notification = nil
+  local before_search = api.nvim_get_current_win()
   T.grep('plain', 'guard')
   wait('empty scoped content search', function()
-    return vim.bo.buftype == 'quickfix' and #vim.fn.getloclist(T.get_context().windows.right) == 0
+    return notification == 'No matches.'
   end)
-  vim.cmd.lclose()
+  assert(api.nvim_get_current_win() == before_search and vim.bo.buftype ~= 'quickfix')
+  assert(#vim.fn.getloclist(T.get_context().windows.right) == 0)
   assert(T.set_file_filter({ include = '', exclude = '' }))
   T.open_file('Sources/ReviewQueue.swift', { side = 'RIGHT', line = 5, native = true })
   wait('return to source', function()

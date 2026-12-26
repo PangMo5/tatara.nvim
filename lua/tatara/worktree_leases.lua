@@ -118,4 +118,34 @@ function M.retain(workspace)
   end
 end
 
+-- The demo backend owns a unique temporary repository and removes it on
+-- EOF. Release its hidden sources first, after restoring their user options.
+-- A buffer retained by a personal split or unsaved edit keeps the files live.
+function M.close_demo(rpc, buffers)
+  local live = 0
+  for buf in pairs(buffers) do
+    if api.nvim_buf_is_loaded(buf) and vim.bo[buf].buftype == '' then
+      if not vim.bo[buf].modified and #vim.fn.win_findbuf(buf) == 0 then
+        api.nvim_buf_delete(buf, { unload = true })
+      end
+      if api.nvim_buf_is_loaded(buf) then
+        live = live + 1
+        api.nvim_create_autocmd('BufUnload', {
+          buffer = buf,
+          once = true,
+          callback = function()
+            live = live - 1
+            if live == 0 then
+              rpc:close()
+            end
+          end,
+        })
+      end
+    end
+  end
+  if live == 0 then
+    rpc:close()
+  end
+end
+
 return M

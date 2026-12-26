@@ -154,6 +154,9 @@ local function style(win, editor)
 end
 local function tabline(s)
   local repository = (s.repository or ''):gsub('^github.com/', '')
+  if vim.o.columns < 96 and s.mode ~= 'list' then
+    repository = repository:match('[^/]+$') or repository
+  end
   local title = '%#TataraTitle# tatara'
   local state, name = s.cache_state, 'Cached review'
   if s.mode == 'list' then
@@ -181,7 +184,16 @@ local function tabline(s)
   elseif s.mode == 'list' and s.list_enriching then
     title = title .. ' %#TataraMuted#' .. escape(C.text('Loading details…'))
   end
-  title = title .. '%#TataraHeader# · %<' .. escape(repository)
+  local selecting = s.mode == 'list' or (s.form and s.form.origin.list)
+  if selecting or not s.detail then
+    for index = 1, 4 do
+      M.actions[index] = nil
+    end
+    return title .. '%#TataraHeader#%=%<' .. escape(repository) .. ' '
+  end
+  if vim.o.columns >= 72 then
+    title = title .. '%#TataraHeader# · %<' .. escape(repository)
+  end
   if s.opts.demo and vim.o.columns >= 120 then
     title = title .. ' %#TataraMuted#' .. escape(C.text('DEMO · synthetic data')) .. '%#TataraHeader#'
   end
@@ -228,19 +240,54 @@ local function hints(s)
   if role then
     return role.hints or ''
   end
-  if s.mode == 'list' then
-    return 'j/k · '
-      .. C.text('Move')
-      .. '   Enter · '
-      .. C.text('Open')
-      .. '   / · '
-      .. C.text('Search')
-      .. '   f · '
-      .. C.text('Filters and presets')
-      .. '   L · '
-      .. C.text('Load more')
-  end
   local keys = C.get().keymaps
+  if s.mode == 'list' then
+    local text = {}
+    local function add(key, label)
+      if key then
+        text[#text + 1] = (key == '<CR>' and 'Enter' or key) .. ' · ' .. C.text(label)
+      end
+    end
+    if s.preview_selected then
+      add(keys.open, 'Open')
+    end
+    if buf == s.list_buf then
+      if s.forge_query and s.forge_query ~= '' then
+        add(keys.clear_search, 'Clear search')
+      end
+      add(keys.find_files, 'Search')
+      add(keys.filters, 'Filter')
+      if s.next_page then
+        add(keys.more, 'Load more')
+      end
+      add(keys.kind, s.list_kind == 'issue' and 'Pull requests' or 'Issues')
+      add(keys.refresh, 'Refresh')
+      if #(s.items or {}) > 1 then
+        add('j/k', 'Move')
+      end
+    end
+    add('Esc', 'Back')
+    return table.concat(text, '   ')
+  end
+  if s.mode == 'saved_reviews' then
+    return 'Enter · ' .. C.text('Open') .. '   d · ' .. C.text('Delete') .. '   Esc · ' .. C.text('Back')
+  end
+  if s.mode == 'discussion' or s.mode == 'overview' or s.mode == 'checks' then
+    local actions = {}
+    if s.mode == 'discussion' and #s.detail.comments > 0 and keys.open then
+      actions[#actions + 1] = (keys.open == '<CR>' and 'Enter' or keys.open) .. ' · ' .. C.text('Comments')
+    end
+    if keys.previous_view and keys.next_view then
+      actions[#actions + 1] = keys.previous_view .. '/' .. keys.next_view
+    end
+    if keys.refresh then
+      actions[#actions + 1] = keys.refresh .. ' · ' .. C.text('Refresh')
+    end
+    if not s.opts.local_base and keys.browser then
+      actions[#actions + 1] = keys.browser .. ' · ' .. C.text('Open in browser')
+    end
+    return table.concat(actions, '   ')
+  end
   if require('tatara.conversations').focused(s) then
     local actions = {}
     for _, action in ipairs({ { 'open', 'Comment actions' }, { 'refresh', 'Reply' }, { 'comments', 'Comments' } }) do
@@ -300,18 +347,28 @@ function M.refresh(s, bars)
     end
     if valid(s.files_win) then
       style(s.files_win)
-      header(
-        s.files_win,
-        C.text(s.mode == 'list' and 'Pull requests' or 'Files')
-          .. ' · '
-          .. (
-            s.mode == 'list' and #(s.items or {})
-            or s.detail and ((s.visible_file_count or #s.detail.files) .. '/' .. #s.detail.files)
-            or 0
-          ),
-        '',
-        current == s.files_win
-      )
+      local listing = s.mode == 'list' or (s.form and s.form.origin.list)
+      local title
+      if listing then
+        title = C.text(s.list_kind == 'issue' and 'Issues' or 'Pull requests') .. ' · ' .. #(s.items or {})
+        if s.forge_query and s.forge_query ~= '' then
+          title = title .. ' · ' .. s.forge_query
+        end
+      else
+        local progress = s:review_progress()
+        title = C.text('Files') .. ' · ' .. (s.visible_file_count or progress.total) .. '/' .. progress.total
+        if progress.reviewed > 0 then
+          title = title .. ' · ' .. C.text('Reviewed') .. ' ' .. progress.reviewed
+        end
+        if progress.drafts > 0 then
+          title = title .. ' · ' .. C.text('Pending') .. ' ' .. progress.drafts
+        end
+      end
+      local more = listing and s.next_page and C.get().keymaps.more
+      local trailing = more and more .. ' · ' .. C.text('Load more') or ''
+      local width = api.nvim_win_get_width(s.files_win)
+      local reserve = width >= 48 and trailing ~= '' and vim.fn.strdisplaywidth(trailing) + 2 or 0
+      header(s.files_win, M.fit(title, width - reserve - 2), trailing, current == s.files_win)
     end
     for side, win in pairs({ LEFT = s.left_win, RIGHT = s.right_win }) do
       if valid(win) and api.nvim_win_get_config(win).relative == '' then
@@ -354,7 +411,8 @@ function M.refresh(s, bars)
         end
         if not s.opts.local_base and s.form and s.form.kind == 'review' and api.nvim_win_get_buf(win) == s.form.buf then
           local parts = { escape(C.text('Finish review')) .. ' · ' }
-          for index, event in ipairs({ 'Comment', 'Approve', 'Request changes' }) do
+          local events = s.detail.item.kind == 'issue' and { 'Comment' } or { 'Comment', 'Approve', 'Request changes' }
+          for index, event in ipairs(events) do
             M.actions[100 + index] = function()
               if s.form and s.form.set_event then
                 s.form.set_event(index)
@@ -371,7 +429,8 @@ function M.refresh(s, bars)
           formatted = table.concat(parts, ' ')
           title = C.text('Finish review') .. ' · Comment Approve Request changes'
         end
-        header(win, title, side == 'RIGHT' and s:revision().head:sub(1, 8) or '', win == current, formatted)
+        local revision = side == 'RIGHT' and s.mode ~= 'list' and s.mode ~= 'filters' and s:revision().head:sub(1, 8) or ''
+        header(win, title, revision, win == current, formatted)
       end
     end
     for win, panel in pairs(s.chrome_panels or {}) do
@@ -397,14 +456,24 @@ function M.refresh(s, bars)
   end
   local pending
   for id in pairs(s.rpc.pending) do
-    if id ~= s.cache_check and id ~= s.list_check then
+    if id ~= s.cache_check and id ~= s.list_check and id ~= (s.form and s.form.labels_request) then
       pending = id
       break
     end
   end
   local status = pending and (s.status or C.text('Loading…')) or C.text('Ready')
   status = M.fit(status, math.max(12, math.floor(vim.o.columns / 3)))
-  local hint = M.fit(hints(s), vim.o.columns - vim.fn.strdisplaywidth(label) - vim.fn.strdisplaywidth(status) - 6)
+  local available = vim.o.columns - vim.fn.strdisplaywidth(label) - vim.fn.strdisplaywidth(status) - 6
+  local hint = ''
+  for _, action in ipairs(vim.split(hints(s), '   ', { plain = true })) do
+    local candidate = hint == '' and action or hint .. '   ' .. action
+    if vim.fn.strdisplaywidth(candidate) <= available then
+      hint = candidate
+    elseif hint == '' then
+      hint = M.fit(action, available)
+      break
+    end
+  end
   local text = '%#TataraStatus# '
     .. escape(label)
     .. '   %#TataraStatusMuted#'
@@ -436,6 +505,10 @@ function M.attach(s)
     group = s.group,
     callback = function()
       M.highlights()
+      s.loading_colors, s.loading_last = nil, nil
+      if s.loading_win then
+        require('tatara.loading').refresh(s)
+      end
       M.refresh(s, true)
     end,
   })
@@ -499,12 +572,15 @@ function M.notify(s, message, level)
     s.toast_timer:close()
   end
   local text = vim.split(tostring(message), '\n', { plain = true })
+  local width = math.max(1, math.min(vim.o.columns - 3, 74, math.max(20, math.floor(vim.o.columns * 0.6))))
   local lines = {}
-  for i = 1, math.min(3, #text) do
-    lines[#lines + 1] = vim.fn.strcharpart(text[i], 0, 70)
+  for i = 1, math.min(3, #text, math.max(1, vim.o.lines - 6)) do
+    lines[#lines + 1] = M.fit(text[i], width)
   end
-  lines[#lines + 1] = '! · ' .. C.text('Details')
-  local width = math.max(20, math.min(74, math.floor(vim.o.columns * 0.6)))
+  local key = C.get().keymaps.notifications
+  if key then
+    lines[#lines + 1] = M.fit(key .. ' · ' .. C.text('Details'), width)
+  end
   local buf = buffer('tatara://' .. s.id .. '/notification/' .. vim.uv.hrtime())
   put(buf, lines)
   s.toast_win = api.nvim_open_win(buf, false, {
@@ -520,6 +596,7 @@ function M.notify(s, message, level)
     title = level >= vim.log.levels.ERROR and C.text('Error') or 'Tatara',
     zindex = 80,
   })
+  vim.wo[s.toast_win].wrap = false
   vim.wo[s.toast_win].winhl = 'Normal:TataraEditor,FloatBorder:TataraFloatBorder,FloatTitle:TataraFloatTitle'
   s.toast_timer = vim.defer_fn(function()
     if valid(s.toast_win) then

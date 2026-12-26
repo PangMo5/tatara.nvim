@@ -248,6 +248,9 @@ function M.preview(s, lines, title, on_back)
   end
   for _, lhs in ipairs({ 'q', '<Esc>' }) do
     vim.keymap.set('n', lhs, function()
+      if s.writing then
+        return
+      end
       close(false)
     end, { buffer = buf })
   end

@@ -45,17 +45,25 @@ return function(Session)
         if not item then
           return
         end
-        self:call(
-          'draft.remove',
-          { id = item.id, expectedBody = item.body, head = form.head, number = form.number, mergeBase = form.mergeBase },
-          function(items)
-            self.draft = items
-            self:render_review_drafts(form)
-            self:repaint()
-            self:render_files()
-            self:emit('DraftChanged', { count = #items })
+        self:select({ t('Cancel'), t('Remove') }, {
+          kind = 'tatara.remove_draft',
+          prompt = t('Remove pending comment') .. ' · ' .. item.path .. ':' .. item.line,
+        }, function(choice)
+          if choice ~= t('Remove') or self.form ~= form or api.nvim_get_current_buf() ~= form.list_buf or current() ~= item then
+            return
           end
-        )
+          self:call(
+            'draft.remove',
+            { id = item.id, expectedBody = item.body, head = form.head, number = form.number, mergeBase = form.mergeBase },
+            function(items)
+              self.draft = items
+              self:render_review_drafts(form)
+              self:repaint()
+              self:render_files()
+              self:emit('DraftChanged', { count = #items })
+            end
+          )
+        end)
       end, { buffer = form.list_buf, desc = 'Tatara: remove pending comment' })
       vim.keymap.set('n', '<CR>', function()
         local item = current()
@@ -112,7 +120,7 @@ return function(Session)
         .. ' · '
         .. item.side
         .. '  '
-        .. item.body:gsub('\n', ' '):sub(1, 100)
+        .. require('tatara.chrome').fit(item.body:gsub('\n', ' '), 100)
     end
     if #lines == 0 then
       lines = { t('No pending comments.') }
@@ -124,6 +132,7 @@ return function(Session)
       form.windows.drafts = api.nvim_open_win(form.list_buf, false, { split = 'below', win = self.right_win })
       vim.wo[form.windows.drafts].number = false
       vim.wo[form.windows.drafts].relativenumber = false
+      vim.wo[form.windows.drafts].cursorline = true
     end
     api.nvim_win_set_height(form.windows.drafts, math.max(3, math.min(7, #lines + 1)))
     local win = form.windows.drafts
@@ -146,11 +155,19 @@ return function(Session)
       'review',
       function(body, state)
         local event = self.opts.local_base and 'COMMENT' or ({ 'COMMENT', 'APPROVE', 'REQUEST_CHANGES' })[state.event]
+        local tick = api.nvim_buf_get_changedtick(state.buf)
+        state.edit = (state.edit or 0) + 1
+        local edit = state.edit
+        local function current()
+          return self.form == state and self.mode == 'review' and state.edit == edit and api.nvim_buf_is_valid(state.buf)
+            and tick == api.nvim_buf_get_changedtick(state.buf)
+            and (self.opts.local_base or event == ({ 'COMMENT', 'APPROVE', 'REQUEST_CHANGES' })[state.event])
+        end
         self:call(
           'review.summary',
           { body = body, event = event, head = state.head, number = state.number, mergeBase = state.mergeBase },
           function(saved)
-            if self.form ~= state then
+            if not current() then
               return
             end
             self:apply_review_state(saved)
@@ -161,16 +178,17 @@ return function(Session)
               return
             end
             self:call('review.preview', {
-              event = ({ 'COMMENT', 'APPROVE', 'REQUEST_CHANGES' })[state.event],
+              event = event,
               body = body,
               head = state.head,
               number = state.number,
               mergeBase = state.mergeBase,
             }, function(value)
-              if self.form ~= state then
-                return
+              if current() then
+                self:preview(value)
+              else
+                self:dismiss_preview(value)
               end
-              self:preview(value)
             end)
           end
         )
@@ -212,9 +230,9 @@ return function(Session)
     form.render()
     vim.b[form.buf].tatara_dialog = {
       title = t('Finish review'),
-      hints = ':write · ' .. t('Preview') .. '   g1/g2/g3 · ' .. t('Comment') .. '/' .. t('Approve') .. '/' .. t(
-        'Request changes'
-      ) .. '   Esc/q · ' .. t('Back'),
+      hints = ':write · ' .. t('Preview') .. (self.detail.item.kind == 'issue' and '' or
+        '   g1/g2/g3 · ' .. t('Comment') .. '/' .. t('Approve') .. '/' .. t('Request changes'))
+        .. '   Esc/q · ' .. t('Back'),
     }
     api.nvim_set_current_win(self.right_win)
     require('tatara.chrome').refresh(self, true)
@@ -537,11 +555,21 @@ return function(Session)
       self:drafts()
       return
     end
-    local lines = { '# ' .. t('Discussion'), '' }
+    local lines = { '# ' .. t('Discussion') .. ' · ' .. #self.detail.comments, '' }
     local rows = {}
+    if #self.detail.comments == 0 then
+      lines[#lines + 1] = t('No comments yet.')
+    end
     for _, comment in ipairs(self.detail.comments) do
       local start = #lines + 1
-      vim.list_extend(lines, { '## @' .. comment.author, '' })
+      local heading = '## @' .. comment.author
+      local anchor = comment.anchor
+      if known(anchor) and known(anchor.path) then
+        heading = heading .. ' · ' .. anchor.path
+          .. (known(anchor.line) and (':' .. anchor.line) or '')
+          .. (known(anchor.side) and (' · ' .. anchor.side) or '')
+      end
+      vim.list_extend(lines, { heading, '' })
       vim.list_extend(lines, vim.split(comment.body, '\n', { plain = true }))
       lines[#lines + 1] = ''
       for i = start, #lines do
@@ -551,8 +579,12 @@ return function(Session)
     -- document() preserves Markdown as native prose; Enter opens the chosen reader.
     self:document(lines, 'discussion')
     local buf = api.nvim_win_get_buf(self.right_win)
+    self.discussion_rows = rows
+    if #self.detail.comments > 0 then
+      api.nvim_win_set_cursor(self.right_win, { 3, 0 })
+    end
     self:map(buf, 'n', 'open', function()
-      local comment = rows[api.nvim_win_get_cursor(0)[1]]
+      local comment = self.discussion_rows[api.nvim_win_get_cursor(0)[1]]
       if comment then
         self:reader(comment)
       end
