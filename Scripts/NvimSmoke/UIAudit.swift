@@ -440,14 +440,13 @@ private final class EditorAudit {
         local source=vim.w.tatara_anchor
         assert(source and vim.api.nvim_win_is_valid(source.win), 'Comment popup lost its source identity')
         local anchor=vim.fn.screenpos(source.win,source.row,1)
-        if anchor and anchor.row>0 then
-          local position=api.nvim_win_get_position(s.inline_editor.win)
-          local h=api.nvim_win_text_height(source.win,{start_row=source.row-1,end_row=source.row-1,start_vcol=0})
-          local bottom=position[1]+api.nvim_win_get_height(s.inline_editor.win)+(cfg.border and #cfg.border>0 and 2 or 0)
-          assert(bottom<=anchor.row-1 or position[1]>=anchor.row-1+h.all-h.fill,
-            'Comment popup covers its source anchor '..vim.inspect({float=cfg,position=position,anchor=anchor,
-              lineHeight=h,parent=api.nvim_win_get_position(source.win),parentHeight=api.nvim_win_get_height(source.win)}))
-        end
+        assert(anchor and anchor.row>0, 'The composer scrolled its source anchor off screen')
+        local position=api.nvim_win_get_position(s.inline_editor.win)
+        local h=api.nvim_win_text_height(source.win,{start_row=source.row-1,end_row=source.row-1,start_vcol=0})
+        local bottom=position[1]+api.nvim_win_get_height(s.inline_editor.win)+(cfg.border and #cfg.border>0 and 2 or 0)
+        assert(bottom<=anchor.row-1 or position[1]>=anchor.row-1+h.all-h.fill,
+          'Comment popup covers its source anchor '..vim.inspect({float=cfg,position=position,anchor=anchor,
+            lineHeight=h,parent=api.nvim_win_get_position(source.win),parentHeight=api.nvim_win_get_height(source.win)}))
       end
       if s and s.mode=='diff' and not require('tatara.config').get().diff.context_folds then
         for _,w in pairs({s.left_win,s.right_win}) do

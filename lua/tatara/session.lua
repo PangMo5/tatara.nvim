@@ -448,6 +448,11 @@ function Session.new(opts)
           then
             return
           end
+          -- Collapsing the opposite split to make room for a composer also
+          -- emits WinScrolled. It must not scroll the anchored source out of view.
+          if self.inline_editor and api.nvim_get_current_win() == self.inline_editor.win then
+            return
+          end
           local windows = { self.left_win, self.right_win }
           if (self.mode == 'combined' or self.mode == 'unified') and self.projection_paired then
             Diff.sync(self.projection_buffers, windows, origin)

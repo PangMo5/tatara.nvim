@@ -111,6 +111,18 @@ function M.open(s, buf, title, placement, on_closed)
           { start_row = placement.anchor - 1, end_row = placement.anchor - 1, start_vcol = 0 }
         )
         local position = vim.fn.screenpos(parent, placement.anchor, 1)
+        if position.row == 0 and not source_navigated then
+          -- Width changes can replace an aligned projection while Insert mode
+          -- stays in the composer. Reveal its newly resolved row before sizing.
+          api.nvim_win_call(parent, function()
+            local view = vim.fn.winsaveview()
+            view.lnum, view.topline = placement.anchor, placement.anchor
+            view.topfill, view.skipcol = 0, 0
+            vim.fn.winrestview(view)
+          end)
+          vim.cmd.redraw()
+          position = vim.fn.screenpos(parent, placement.anchor, 1)
+        end
         local parent_top = api.nvim_win_get_position(parent)[1]
         local top = parent_top + 1
         if placement.spanning and valid(s.left_win) and valid(s.right_win) then
@@ -122,7 +134,10 @@ function M.open(s, buf, title, placement, on_closed)
         local source_bottom = source_top + h.all - h.fill
         local below = bottom - source_bottom - border_height - 2
         local above = source_top - top - border_height - 1
-        if below >= 3 or below >= above then
+        if position.row == 0 then
+          -- The user moved the source away from the original comment line.
+          options.row = math.max(0, height - options.height - border_height)
+        elseif below >= 3 or below >= above then
           options.height = math.max(1, math.min(12, below))
           options.row = source_bottom + 1 - parent_top
         else
