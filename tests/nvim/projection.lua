@@ -184,7 +184,7 @@ local function run()
     D.paint_projection(buf, doc)
   end
   local function preview(width)
-    api.nvim_win_set_width(windows.RIGHT, width)
+    api.nvim_win_resize(windows.RIGHT, width, -1, {})
     require('tatara.conversations').paint(session, results, buffers, true)
     local function marks(side)
       return api.nvim_buf_get_extmarks(buffers[side], session.conversation_ns, 0, -1, { details = true })

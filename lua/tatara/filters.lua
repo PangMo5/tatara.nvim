@@ -211,7 +211,7 @@ return function(Session)
             end, { buffer = buf, desc = 'Tatara: delete local preset' })
           end
         end
-        api.nvim_win_set_height(self.right_win, 3)
+        api.nvim_win_resize(self.right_win, -1, 3, {})
         show_labels()
       end
       api.nvim_create_autocmd('BufLeave', { buffer = form.buf, callback = show_labels })

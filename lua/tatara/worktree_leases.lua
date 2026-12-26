@@ -32,7 +32,7 @@ local function sweep()
           break
         end
         for _, folder in ipairs(client.workspace_folders or {}) do
-          if vim.startswith(folder.uri, 'file:') and inside(entry.root, vim.uri_to_fname(folder.uri)) then
+          if vim.startswith(folder.uri, 'file:') and inside(entry.root, vim.uri.to_fname(folder.uri)) then
             live = true
             break
           end

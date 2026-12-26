@@ -108,7 +108,7 @@ function M.find(s, buf, position, origin, choose)
     end
     -- Some servers can resolve occurrences in the file before their workspace index is ready.
     LSP.request(s, buf, position, origin, highlights, function(local_results)
-      local occurrences, local_failure = items_for(local_results, vim.uri_from_bufnr(buf))
+      local occurrences, local_failure = items_for(local_results, vim.uri.from_buf(buf))
       finished(occurrences, t('Symbol locations in this file'), failure or local_failure)
     end)
   end, { context = { includeDeclaration = false } })

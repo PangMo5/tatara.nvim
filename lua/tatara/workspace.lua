@@ -416,7 +416,7 @@ return function(Session, scratch, replace, valid)
         api.nvim_win_set_config(self.summary_win, { split = 'above', win = self.files_win })
       end
       if moved or summary_changed or resized then
-        api.nvim_win_set_height(self.summary_win, summary_height)
+        api.nvim_win_resize(self.summary_win, -1, summary_height, {})
       end
     end
     if narrow then
@@ -424,7 +424,7 @@ return function(Session, scratch, replace, valid)
       local available = math.floor((vim.o.lines - 4) / 2) - (valid(self.summary_win) and summary_height + 1 or 0)
       local height = math.max(3, math.min(available, file_rows + 1))
       if moved or self.layout_files ~= self.files_win or summary_changed or resized or height ~= self.files_height then
-        api.nvim_win_set_height(self.files_win, height)
+        api.nvim_win_resize(self.files_win, -1, height, {})
         self.files_height = height
       end
       if valid(self.left_win) and (moved or self.layout_left ~= self.left_win) then
@@ -432,7 +432,7 @@ return function(Session, scratch, replace, valid)
       end
     else
       if moved or self.layout_files ~= self.files_win then
-        api.nvim_win_set_width(self.files_win, C.get().layout.sidebar_width)
+        api.nvim_win_resize(self.files_win, C.get().layout.sidebar_width, -1, {})
       end
       if valid(self.left_win) and (moved or self.layout_left ~= self.left_win) then
         api.nvim_win_set_config(self.left_win, { split = 'left', win = self.right_win })

@@ -114,7 +114,7 @@ local function run()
     'Pane mapping replaced the terminal Ctrl-i jumplist key'
   )
   local files = T.get_context().windows.files
-  api.nvim_win_set_width(files, 26)
+  api.nvim_win_resize(files, 26, -1, {})
   api.nvim_exec_autocmds('WinResized', {})
   assert(api.nvim_win_get_width(files) == 26, 'Workspace fought a native window resize')
   T.comment()

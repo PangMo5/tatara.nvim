@@ -82,7 +82,7 @@ function M.open(s, buf, title, placement, on_closed)
             saved_heights[other] = api.nvim_win_get_height(other)
           end
           if api.nvim_win_get_height(other) ~= 1 then
-            api.nvim_win_set_height(other, 1)
+            api.nvim_win_resize(other, -1, 1, {})
           end
         end
       end
@@ -228,7 +228,7 @@ function M.open(s, buf, title, placement, on_closed)
         and valid(parent)
         and api.nvim_win_get_position(other)[2] == api.nvim_win_get_position(parent)[2]
       then
-        api.nvim_win_set_height(other, height)
+        api.nvim_win_resize(other, -1, height, {})
       end
     end
     if restore_source then

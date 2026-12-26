@@ -1191,7 +1191,7 @@ function Session:visit_lsp_location(item, buf, source, origin, result, destinati
     local position = { line = item.lnum - 1, character = math.max(0, item.col - 1) }
     api.nvim_win_call(destination, function()
       vim.lsp.util.show_document({
-        uri = vim.uri_from_fname(item.filename),
+        uri = vim.uri.from_fname(item.filename),
         range = { start = position, ['end'] = position },
       }, 'utf-8', { focus = true, reuse_win = false })
     end)
@@ -1245,7 +1245,7 @@ function Session:visit_lsp_location(item, buf, source, origin, result, destinati
   end
   local position = { line = item.lnum - 1, character = column }
   local opened = vim.lsp.util.show_document({
-    uri = vim.uri_from_fname(item.filename),
+    uri = vim.uri.from_fname(item.filename),
     range = { start = position, ['end'] = position },
   }, 'utf-8', { focus = true, reuse_win = false })
   if external_win and opened then

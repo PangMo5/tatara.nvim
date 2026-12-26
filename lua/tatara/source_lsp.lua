@@ -30,7 +30,7 @@ function M.request(s, buf, position, origin, method, done, extra)
   if not line then
     return
   end
-  local uri = vim.uri_from_bufnr(buf)
+  local uri = vim.uri.from_buf(buf)
   local autocmds, timer, cancel_request = {}, nil, nil
   local waiting = true
   local function cancel()

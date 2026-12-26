@@ -141,7 +141,7 @@ return function(Session)
       vim.wo[form.windows.drafts].relativenumber = false
       vim.wo[form.windows.drafts].cursorline = true
     end
-    api.nvim_win_set_height(form.windows.drafts, math.max(3, math.min(7, #lines + 1)))
+    api.nvim_win_resize(form.windows.drafts, -1, math.max(3, math.min(7, #lines + 1)), {})
     local win = form.windows.drafts
     require('tatara.chrome').panel(self, win, title .. ' · ' .. #self.draft, hints)
   end
