@@ -9,6 +9,6 @@
     "Native/FFFBridge/include/module.modulemap" : "6905f57afb7195c21c017a3d8b50b9380c1aec47525861c58b32dae3853ebbaf",
     "Native/FFFBridge/include/TataraFFF.h" : "650b626a0654643553fd5ad50b910742e5ccb96d94d8090dbdea5f4e951507ca",
     "Native/FFFBridge/src/lib.rs" : "d8d9d10a70b2dc1781d65b468f3d3907c6305f24e0c7560db71b443e2aef24a0",
-    "Scripts/FFF.swift" : "ba6b696746de0388b11cbf0c0abdfe9425ed639461d23b0a8f3e9ff313488ec0"
+    "Scripts/FFF.swift" : "a0f839a1663706cb00c657c26696fa543ed9fa3d345ac08fcd18345e248bf160"
   }
 }

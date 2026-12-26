@@ -5,9 +5,10 @@ import CryptoKit
 import Foundation
 
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-let fm = FileManager.default
+let fm: FileManager = .default
 let output = root.appendingPathComponent(".artifacts/fff-bridge")
 let manifest = root.appendingPathComponent("Native/FFFBridge/Cargo.toml")
+
 let inputs = [
   "Native/FFFBridge/Cargo.toml",
   "Native/FFFBridge/Cargo.lock",
@@ -29,40 +30,52 @@ func run(_ executable: String, _ arguments: [String], capture: Bool = false) thr
   process.currentDirectoryURL = root
   var environment = ProcessInfo.processInfo.environment
   environment["MACOSX_DEPLOYMENT_TARGET"] = "27.0"
+
   environment["CARGO_ENCODED_RUSTFLAGS"] = [
     "--remap-path-prefix",
     root.path + "=.",
     "--remap-path-prefix",
     fm.homeDirectoryForCurrentUser.path + "=/build",
   ].joined(separator: "\u{1F}")
+
   process.environment = environment
   let pipe = capture ? Pipe() : nil
   if let pipe {
     process.standardOutput = pipe
   }
+
   try process.run()
   let data = pipe?.fileHandleForReading.readDataToEndOfFile()
   process.waitUntilExit()
+
   guard process.terminationStatus == 0 else {
     throw NSError(domain: "FFFBridge", code: Int(process.terminationStatus), userInfo: [
       NSLocalizedDescriptionKey: "Failed: \(executable) \(arguments.joined(separator: " "))"
     ])
   }
-  return data.map { String(decoding: $0, as: UTF8.self) } ?? ""
+
+  return if let data {
+    String(decoding: data, as: UTF8.self)
+  } else {
+    ""
+  }
 }
 
 if CommandLine.arguments.contains("--check") {
   let directory = root.appendingPathComponent("ThirdParty/FFFBridge")
   let record = try JSONSerialization
     .jsonObject(with: Data(contentsOf: directory.appendingPathComponent("upstream.json"))) as! [String: Any]
+
   let expected = record["sources"] as! [String: String]
   for file in inputs {
     guard try hash(root.appendingPathComponent(file)) == expected[file] else {
       fatalError("FFF source changed: \(file). Rebuild with swift Scripts/FFF.swift.")
     }
   }
+
   let archive = directory.appendingPathComponent("TataraFFF.xcframework/macos-arm64_x86_64/libtatara_fff.a")
   guard try hash(archive) == record["sha256"] as? String else { fatalError("FFF archive does not match its provenance.") }
+
   for name in ["TataraFFF.h", "module.modulemap"] {
     guard
       try Data(contentsOf: directory.appendingPathComponent("TataraFFF.xcframework/macos-arm64_x86_64/Headers/" + name)) ==
@@ -71,11 +84,13 @@ if CommandLine.arguments.contains("--check") {
       fatalError("FFF headers do not match their sources.")
     }
   }
+
   print("Validated FFF source, header and archive hashes.")
   exit(0)
 }
 
 try fm.createDirectory(at: output, withIntermediateDirectories: true)
+
 for target in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
   try run("cargo", [
     "build",
@@ -99,6 +114,7 @@ try run("xcrun", [
   "-output",
   library.path,
 ])
+
 let framework = output.appendingPathComponent("TataraFFF.xcframework")
 if fm.fileExists(atPath: framework.path) {
   try fm.removeItem(at: framework)
@@ -113,13 +129,16 @@ try run("xcodebuild", [
   "-output",
   framework.path,
 ])
+
 let destination = root.appendingPathComponent("ThirdParty/FFFBridge/TataraFFF.xcframework")
 try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+
 if fm.fileExists(atPath: destination.path) {
   try fm.removeItem(at: destination)
 }
 
 try fm.copyItem(at: framework, to: destination)
+
 let metadata = try JSONSerialization.jsonObject(with: Data(run("cargo", [
   "metadata",
   "--manifest-path",
@@ -129,8 +148,9 @@ let metadata = try JSONSerialization.jsonObject(with: Data(run("cargo", [
   "--format-version",
   "1",
 ], capture: true).utf8)) as! [String: Any]
+
 let packages = metadata["packages"] as! [[String: Any]]
-var licenses = [String]()
+var licenses: [String] = []
 for package in packages.sorted(by: { ($0["name"] as! String) < ($1["name"] as! String) }) {
   let name = package["name"] as! String
   guard name != "tatara-fff" else { continue }
@@ -138,10 +158,13 @@ for package in packages.sorted(by: { ($0["name"] as! String) < ($1["name"] as! S
   let files = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
   let candidates = files.filter { $0.lastPathComponent == "LICENSE-MIT" || $0.lastPathComponent == "LICENSE-UNICODE" }
   let selected = candidates.isEmpty
-    ? [name == "fff-query-parser"
-      ? directory.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("LICENSE")
-      : directory.appendingPathComponent("LICENSE")]
+    ? [
+      name == "fff-query-parser"
+        ? directory.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("LICENSE")
+        : directory.appendingPathComponent("LICENSE")
+    ]
     : candidates.sorted { $0.lastPathComponent < $1.lastPathComponent }
+
   licenses += ["\(name) \(package["version"] as! String)", "Source: \(package["source"] as! String)", ""]
   for file in selected { licenses += [try String(contentsOf: file, encoding: .utf8), ""] }
 }
@@ -151,12 +174,14 @@ licenses += [
   "Source: https://github.com/rust-lang/rust/tree/1.101.0",
   try String(contentsOf: root.appendingPathComponent("Native/FFFBridge/Rust-LICENSE-MIT.txt"), encoding: .utf8),
 ]
+
 try licenses.joined(separator: "\n").write(
   to: destination.deletingLastPathComponent().appendingPathComponent("LICENSE.txt"),
   atomically: true,
   encoding: .utf8,
 )
-var hashes = [String: String]()
+
+var hashes: [String: String] = [:]
 for relative in inputs {
   hashes[relative] = try SHA256.hash(data: Data(contentsOf: root.appendingPathComponent(relative))).map { String(
     format: "%02x",
@@ -172,8 +197,10 @@ let provenance: [String: Any] = [
   "sources": hashes,
   "sha256": try SHA256.hash(data: Data(contentsOf: binary)).map { String(format: "%02x", $0) }.joined(),
 ]
+
 try JSONSerialization.data(withJSONObject: provenance, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]).write(
   to: destination.deletingLastPathComponent().appendingPathComponent("upstream.json"),
   options: .atomic,
 )
+
 print("Prepared static FFF bridge for arm64 and x86_64.")
