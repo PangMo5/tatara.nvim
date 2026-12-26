@@ -15,6 +15,7 @@ struct DemoRepository: Sendable {
   static func create() async throws -> Self {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("tatara-nvim-demo-\(UUID())")
     try FileManager.default.createDirectory(at: root.appendingPathComponent("Sources"), withIntermediateDirectories: true)
+
     let before = """
       struct ReviewQueue {
         var files: [String] = []
@@ -24,6 +25,7 @@ struct DemoRepository: Sendable {
         }
       }
       """ + "\n"
+
     let after = """
       struct ReviewQueue {
         var files: [String] = []
@@ -34,10 +36,12 @@ struct DemoRepository: Sendable {
         }
       }
       """ + "\n"
+
     let paths = ["Sources/ReviewQueue.swift", "Sources/Selection.swift"]
     func write(_ text: String) throws {
       for path in paths { try text.write(to: root.appendingPathComponent(path), atomically: true, encoding: .utf8) }
     }
+
     let runner = CommandRunner.live
     for args in [
       ["init", "--quiet"],
@@ -49,23 +53,31 @@ struct DemoRepository: Sendable {
     ] {
       _ = try await runner.checked("git", ["-C", root.path] + args)
     }
+
     try write(before)
+
     try "struct SharedType {}\n".write(
       to: root.appendingPathComponent("Sources/Unchanged.swift"),
       atomically: true,
       encoding: .utf8,
     )
+
     _ = try await runner.checked("git", ["-C", root.path, "add", "."])
     _ = try await runner.checked("git", ["-C", root.path, "commit", "--quiet", "-m", "Original"])
+
     let base = try await runner.checked("git", ["-C", root.path, "rev-parse", "HEAD"]).text
       .trimmingCharacters(in: .whitespacesAndNewlines)
+
     try write(after)
     _ = try await runner.checked("git", ["-C", root.path, "add", "."])
     _ = try await runner.checked("git", ["-C", root.path, "commit", "--quiet", "-m", "Bound navigation"])
+
     let head = try await runner.checked("git", ["-C", root.path, "rev-parse", "HEAD"]).text
       .trimmingCharacters(in: .whitespacesAndNewlines)
+
     let repository = try RepositoryID("example/reviews")
     let revision = PullRequestRevision(mergeBase: base, head: head)
+
     let item = ForgeItem(
       id: .init(repository: repository, number: 42),
       kind: .pullRequest,
@@ -89,6 +101,7 @@ struct DemoRepository: Sendable {
         commits: 1,
       ),
     )
+
     let files = paths.map { ChangedFile(
       path: $0,
       status: "modified",
@@ -96,6 +109,7 @@ struct DemoRepository: Sendable {
       deletions: 1,
       patch: "@@ -1,7 +1,8 @@\n struct ReviewQueue {\n   var files: [String] = []\n \n   func next(after index: Int) -> String? {\n-    files[index + 1]\n+    guard files.indices.contains(index + 1) else { return nil }\n+    return files[index + 1]\n   }\n }",
     ) }
+
     let detail = ItemDetail(
       item: item,
       revision: revision,
@@ -116,6 +130,7 @@ struct DemoRepository: Sendable {
         reviews: ["reviewer: COMMENTED"],
       )),
     )
+
     let issue = ForgeItem(
       id: .init(repository: repository, number: 43),
       kind: .issue,
@@ -124,6 +139,7 @@ struct DemoRepository: Sendable {
       body: "Keep review navigation accessible.",
       url: URL(string: "https://github.com/example/reviews/issues/43")!,
     )
+
     var second = item
     second.id.number = 44
     second.title = "Keep review drafts across pull requests"
@@ -159,6 +175,7 @@ struct DemoRepository: Sendable {
         )
       },
     )
+
     return .init(root: root, repository: repository, client: client)
   }
 }

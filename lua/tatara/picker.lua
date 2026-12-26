@@ -227,7 +227,9 @@ function M.files(session)
   local origin, origin_buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
   local generation = session.file_generation
   local function owned()
-    return not session.closed and not session.opening and generation == session.file_generation
+    return not session.closed
+      and not session.opening
+      and generation == session.file_generation
       and owner_head == session:revision().head
       and owner_base == session:revision().mergeBase
       and owner_number == session.detail.item.id.number

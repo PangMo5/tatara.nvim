@@ -33,6 +33,7 @@ public struct LocalComparison: Sendable {
         guard requested == repository, Self.isObjectID(revision), !path.utf8.contains(0) else {
           throw TataraError(.invalidResponse)
         }
+
         return try await Self.git(["--git-dir", directory, "cat-file", "blob", revision + ":" + path]).output
       },
     )
@@ -88,14 +89,17 @@ public struct LocalComparison: Sendable {
     else {
       throw TataraError(.invalidResponse, detail: "Invalid local Git repository path.")
     }
+
     return value
   }
 
   private static func files(_ data: Data) throws -> [ChangedFile] {
     guard !data.isEmpty else { return [] }
+
     guard let boundary = data.range(of: Data([0, 0])), boundary.upperBound < data.endIndex else {
       throw TataraError(.invalidResponse, detail: "Invalid Git raw diff and patch boundary.")
     }
+
     // Git emits the NUL-delimited raw records and then a patch for each record in the same order.
     let payload = data[boundary.upperBound...]
     var patches = [[Data.SubSequence]]()
@@ -103,17 +107,21 @@ public struct LocalComparison: Sendable {
       if line.starts(with: "diff --git ".utf8) {
         patches.append([])
       }
+
       guard !patches.isEmpty else { throw TataraError(.invalidResponse, detail: "Missing Git patch header.") }
       patches[patches.count - 1].append(line)
     }
+
     var patchRecords = patches.makeIterator()
     var remaining = data[..<boundary.lowerBound].split(separator: 0).makeIterator()
     func readPath() throws -> String {
       guard let field = remaining.next(), let path = String(data: field, encoding: .utf8), !path.isEmpty else {
         throw TataraError(.invalidResponse, detail: "The Git diff contains an invalid or non-UTF-8 path.")
       }
+
       return path
     }
+
     var files = [ChangedFile]()
     while let record = remaining.next() {
       try Task.checkCancellation()
@@ -138,15 +146,18 @@ public struct LocalComparison: Sendable {
 
       default: throw TataraError(.invalidResponse, detail: "Unsupported local Git diff status.")
       }
+
       let renamed = status == "renamed"
       let path = renamed ? try readPath() : first
       let binary = lines.contains { $0.starts(with: "Binary files ".utf8) || $0.contains(0) }
       let regular = fields.prefix(2).allSatisfy { $0 == "000000" || $0 == "100644" || $0 == "100755" }
       let hunkLines = lines.drop { !$0.starts(with: "@@ ".utf8) }
+
       // Patch text indexes coordinates only. Source buffers retain the original bytes.
       let patch = hunkLines.lazy.map {
         String(decoding: $0.last == 13 ? $0.dropLast() : $0, as: UTF8.self)
       }.joined(separator: "\n")
+
       files.append(.init(
         path: path,
         previousPath: renamed ? first : nil,
@@ -157,9 +168,11 @@ public struct LocalComparison: Sendable {
         isNonSource: binary || !regular ? true : nil,
       ))
     }
+
     guard patchRecords.next() == nil, Set(files.map(\.path)).count == files.count else {
       throw TataraError(.invalidResponse, detail: "Git raw records and patches do not match.")
     }
+
     return files
   }
 
@@ -172,6 +185,7 @@ public struct LocalComparison: Sendable {
     let index = temporary.appendingPathComponent("index")
     let location = try await Self.git(["-C", root.path, "rev-parse", "--path-format=absolute", "--git-path", "index"])
     let original = URL(fileURLWithPath: try Self.path(location))
+
     let runner = Self.offlineRunner(CommandRunner { executable, arguments, input in
       try await CommandRunner.live.run("/usr/bin/env", [
         "GIT_INDEX_FILE=" + index.path,
@@ -184,24 +198,31 @@ public struct LocalComparison: Sendable {
         executable,
       ] + arguments, input)
     })
+
     // Retain tracked paths, staged additions and sparse entries from the user's index.
     // All updates run against the private copy; Git's clean filters apply as for a normal commit.
     if fm.fileExists(atPath: original.path) {
       try fm.copyItem(at: original, to: index)
     }
+
     let arguments = ["-C", root.path, "-c", "core.splitIndex=false", "-c", "core.fsmonitor=false"]
     _ = try await runner.checked("git", arguments + ["add", "--all", "--", "."])
     let tree = try await runner.checked("git", arguments + ["write-tree"]).text.trimmingCharacters(in: .newlines)
+
     let headTree = try await Self.git(["--git-dir", directory, "rev-parse", head + "^{tree}"]).text
       .trimmingCharacters(in: .newlines)
+
     let current = try await Self.git(["-C", root.path, "rev-parse", "--verify", "HEAD"]).text.trimmingCharacters(in: .newlines)
     guard current == head else {
       throw TataraError(.revisionChanged, detail: "HEAD changed during worktree capture. Refresh to try again.")
     }
+
     guard Self.isObjectID(tree), Self.isObjectID(headTree) else { throw TataraError(.invalidResponse) }
+
     if tree == headTree {
       return head
     }
+
     // Identical content and parent produce the same snapshot without creating a branch or reflog entry.
     let commit = try await runner.checked("git", arguments + [
       "commit-tree",
@@ -212,6 +233,7 @@ public struct LocalComparison: Sendable {
       "-m",
       "Tatara worktree snapshot",
     ]).text.trimmingCharacters(in: .newlines)
+
     guard Self.isObjectID(commit) else { throw TataraError(.invalidResponse) }
     return commit
   }
@@ -219,16 +241,22 @@ public struct LocalComparison: Sendable {
   @concurrent
   private func detail() async throws -> ItemDetail {
     let prefix = ["--git-dir", directory]
+
     let branchHead = try await Self.git(["-C", root.path, "rev-parse", "--verify", "HEAD^{commit}"]).text
       .trimmingCharacters(in: .newlines)
+
     let target = try await Self.git(["-C", root.path, "rev-parse", "--verify", "--end-of-options", base + "^{commit}"]).text
       .trimmingCharacters(in: .newlines)
+
     guard Self.isObjectID(branchHead), Self.isObjectID(target) else { throw TataraError(.invalidResponse) }
+
     let mergeBase = try await Self.git(prefix + ["merge-base", "--all", target, branchHead]).text
       .trimmingCharacters(in: .newlines)
+
     guard Self.isObjectID(mergeBase) else {
       throw TataraError(.configuration, detail: "The local comparison requires a single merge base.")
     }
+
     let head = try await includeWorktree ? snapshot(head: branchHead) : branchHead
     let result = try await Self.git(prefix + [
       "--attr-source=" + head,
@@ -255,6 +283,7 @@ public struct LocalComparison: Sendable {
       head,
       "--",
     ])
+
     return try .init(
       item: item,
       revision: .init(mergeBase: mergeBase, head: head),

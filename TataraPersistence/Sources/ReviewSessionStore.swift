@@ -60,12 +60,14 @@ public actor ReviewSessionStore {
   public static func open(at url: URL? = nil) async throws -> Self {
     let base = ProcessInfo.processInfo.environment["XDG_DATA_HOME"].map { URL(fileURLWithPath: $0) }
       ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share")
+
     let file = url ?? base.appendingPathComponent("tatara/state/reviews.sqlite")
     try FileManager.default.createDirectory(
       at: file.deletingLastPathComponent(),
       withIntermediateDirectories: true,
       attributes: [.posixPermissions: 0o700],
     )
+
     var configuration = Configuration()
     configuration.busyMode = .timeout(5)
     let database = try DatabaseQueue(path: file.path, configuration: configuration)
@@ -84,8 +86,10 @@ public actor ReviewSessionStore {
           "updatedAt" REAL NOT NULL
         ) STRICT
         """).execute(db)
+
       try #sql("CREATE INDEX \"savedReviewSessions_owner\" ON \"savedReviewSessions\" (\"owner\")").execute(db)
     }
+
     migrator.registerMigration("Create recent review visits") { db in
       try #sql("""
         CREATE TABLE "recentReviewVisits" (
@@ -98,6 +102,7 @@ public actor ReviewSessionStore {
         ) STRICT
         """).execute(db)
     }
+
     try migrator.migrate(database)
     return Self(database)
   }
@@ -118,7 +123,11 @@ public actor ReviewSessionStore {
       var state = try row.map { try Self.decode($0.payload) } ?? ReviewSessionState()
       try change.apply(to: &state)
       let payload = try TataraJSON.text(state)
-      guard payload.utf8.count <= 10 * 1024 * 1024 else { throw TataraError(.unavailable, detail: "The saved review exceeds 10 MiB.") }
+      guard payload.utf8.count <= 10 * 1024 * 1024 else { throw TataraError(
+        .unavailable,
+        detail: "The saved review exceeds 10 MiB.",
+      ) }
+
       if row == nil {
         guard try SavedReviewSession.where({ $0.owner.eq(owner) }).fetchCount(db) < 128 else {
           throw TataraError(
@@ -127,6 +136,7 @@ public actor ReviewSessionStore {
           )
         }
       }
+
       let encodedIdentity = try TataraJSON.text(identity)
       try SavedReviewSession.upsert { SavedReviewSession(
         id: key,
@@ -139,6 +149,7 @@ public actor ReviewSessionStore {
         payload: payload,
         updatedAt: Date().timeIntervalSince1970,
       ) }.execute(db)
+
       return state
     }
   }
@@ -186,6 +197,7 @@ public actor ReviewSessionStore {
         .revisionChanged,
         detail: "The saved review changed. Open the saved reviews list again.",
       ) }
+
       try SavedReviewSession.where { $0.id.eq(id) }.delete().execute(db)
     }
   }
@@ -198,6 +210,7 @@ public actor ReviewSessionStore {
         let row = try SavedReviewSession.where({ $0.id.eq(id) && $0.owner.eq(owner) && $0.repository.eq(repository) })
           .fetchOne(db)
       else { throw TataraError(.revisionChanged) }
+
       return try Self.decode(row.payload)
     }
   }
@@ -216,6 +229,7 @@ public actor ReviewSessionStore {
         SET "visitedAt" = excluded."visitedAt", "payload" = excluded."payload"
         WHERE excluded."visitedAt" >= "recentReviewVisits"."visitedAt"
         """).execute(db)
+
       try #sql("""
         DELETE FROM "recentReviewVisits"
         WHERE "owner" = \(bind: owner) AND "repository" = \(bind: repository) AND "number" NOT IN (

@@ -55,20 +55,24 @@ public struct FileTree: Equatable, Sendable {
         if !directory || directories.insert(current).inserted {
           children[parent, default: []].append(.init(path: current, name: name, depth: depth + 1, isDirectory: directory))
         }
+
         parent = current
       }
     }
+
     var ordered: [FileTreeRow] = paths.isEmpty ? [] : [.init(path: Self.rootPath, name: "/", depth: 0, isDirectory: true)]
     func append(_ parent: String) {
       for row in (children[parent] ?? []).sorted(by: {
         $0.isDirectory == $1.isDirectory ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : $0.isDirectory
       }) {
         ordered.append(row)
+
         if row.isDirectory {
           append(row.path)
         }
       }
     }
+
     append("")
     rows = ordered
     indices = Dictionary(uniqueKeysWithValues: ordered.enumerated().map { ($0.element.id, $0.offset) })
@@ -92,11 +96,14 @@ public struct FileTree: Equatable, Sendable {
         if row.depth > depth {
           return false
         }
+
         hiddenDepth = nil
       }
+
       if row.isDirectory, collapsed.contains(row.path) {
         hiddenDepth = row.depth
       }
+
       return true
     }
   }

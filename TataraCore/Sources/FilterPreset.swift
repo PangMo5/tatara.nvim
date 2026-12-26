@@ -36,6 +36,7 @@ public struct FilterPreset: Codable, Equatable, Sendable, Identifiable {
       .init(id: "builtin:author", name: "Authored by me", query: "is:open author:@me"),
       .init(id: "builtin:assigned", name: "Assigned to me", query: "is:open assignee:@me"),
     ]
+
     return common + (kind == .pullRequest
       ? [
         .init(id: "builtin:review", name: "Review requested", query: "is:open review-requested:@me"),
@@ -70,6 +71,7 @@ public enum LabelQuery {
     if words.contains(where: { $0.raw.hasPrefix("label:") && $0.decoded == "label:" + label }) {
       return words.filter { !($0.raw.hasPrefix("label:") && $0.decoded == "label:" + label) }.map(\.raw).joined(separator: " ")
     }
+
     let escaped = label.replacing("\\", with: "\\\\").replacing("\"", with: "\\\"")
     return (words.map(\.raw) + ["label:\"\(escaped)\""]).joined(separator: " ")
   }
@@ -89,9 +91,12 @@ public enum LabelQuery {
           raw = ""
           decoded = ""
         }
+
         continue
       }
+
       raw.append(character)
+
       if escaped {
         decoded.append(character)
         escaped = false
@@ -103,9 +108,11 @@ public enum LabelQuery {
         decoded.append(character)
       }
     }
+
     if !raw.isEmpty {
       words.append((raw, decoded))
     }
+
     return words
   }
 

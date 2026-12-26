@@ -151,7 +151,7 @@ public struct CacheClient: Sendable {
 
   // MARK: Public
 
-  public static let disabled = Self(read: { _, _, _ in nil }, write: { _, _, _ in }, invalidate: { _ in })
+  public static let disabled: Self = Self(read: { _, _, _ in nil }, write: { _, _, _ in }, invalidate: { _ in })
 
   public var read: @Sendable (_ namespace: String, _ key: String, _ maximumAge: Double?) async throws -> Data?
   public var write: @Sendable (_ namespace: String, _ key: String, _ value: Data) async throws -> Void

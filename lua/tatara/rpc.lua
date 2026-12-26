@@ -63,7 +63,8 @@ function RPC:read(lines)
 end
 
 function RPC.new(cwd, progress)
-  local self = setmetatable({ pending = {}, next_id = 0, parts = {}, bytes = 0, closed = false, progress = progress }, RPC)
+  local self =
+    setmetatable({ pending = {}, next_id = 0, parts = {}, bytes = 0, closed = false, progress = progress }, RPC)
   local command = config.backend()
   command = type(command) == 'table' and vim.deepcopy(command) or { command }
   command[#command + 1] = 'serve'

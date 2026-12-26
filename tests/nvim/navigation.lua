@@ -138,7 +138,10 @@ local function run()
   local original_window = api.nvim_get_current_win()
   require('tatara.search_results').open(s, {}, 'No results')
   assert(original_window == api.nvim_get_current_win())
-  assert(vim.fn.getloclist(s.right_win, { id = 0 }).id == previous_list.id, 'An empty result replaced the location list')
+  assert(
+    vim.fn.getloclist(s.right_win, { id = 0 }).id == previous_list.id,
+    'An empty result replaced the location list'
+  )
   vim.cmd.lclose()
   T.open_file('Sources/ReviewQueue.swift', { side = 'RIGHT', line = 5, column = 7, native = true })
   wait('source checkpoint', function()

@@ -34,8 +34,9 @@ struct GitHubTests {
   }
 
   static func summaryData(_ numbers: [Int], state: String = "OPEN", nullStatus: Bool = false) throws -> Data {
-    try JSONSerialization.data(withJSONObject: ["data": ["repository": Dictionary(uniqueKeysWithValues:
-      numbers.map { ("p\($0)", summary($0, state: state, nullStatus: nullStatus)) })]])
+    try JSONSerialization.data(withJSONObject: ["data": ["repository": Dictionary(
+      uniqueKeysWithValues: numbers.map { ("p\($0)", summary($0, state: state, nullStatus: nullStatus)) }
+    )]])
   }
 
   static func listData(_ numbers: [Int], nullStatus: Bool = false, overflowing: Bool = false) throws -> Data {
@@ -47,6 +48,7 @@ struct GitHubTests {
       value["reviewRequests"] = ["nodes": [["requestedReviewer": ["slug": "ios"]]], "pageInfo": ["hasNextPage": false]]
       return value
     }
+
     return try JSONSerialization.data(withJSONObject: ["data": ["repository": ["pullRequests": [
       "nodes": nodes,
       "pageInfo": ["hasNextPage": numbers.count == 30],
@@ -60,6 +62,7 @@ struct GitHubTests {
     let base = String(repeating: "a", count: 40)
     let runner = CommandRunner { executable, arguments, input in
       #expect(executable == "gh")
+
       if arguments.contains("POST") {
         writes.withLock { $0 += 1 }
         #expect(arguments.contains("repos/owner/repo/pulls/1/comments"))
@@ -72,9 +75,11 @@ struct GitHubTests {
         #expect(object["line"] == nil && object["side"] == nil)
         return .init(output: Data("{}".utf8))
       }
+
       if arguments.last?.contains("compare/") == true {
         return .init(output: Data("{\"merge_base_commit\":{\"sha\":\"\(base)\"}}".utf8))
       }
+
       let value: [String: Any] = [
         "number": 1,
         "title": "Test",
@@ -87,8 +92,10 @@ struct GitHubTests {
         "base": ["sha": base, "ref": "main", "label": "main"],
         "head": ["sha": head, "ref": "feature", "label": "feature"],
       ]
+
       return try .init(output: JSONSerialization.data(withJSONObject: value))
     }
+
     let repo = try RepositoryID("owner/repo")
     let item = ForgeItem(
       id: .init(repository: repo, number: 1),
@@ -97,6 +104,7 @@ struct GitHubTests {
       author: "author",
       url: try #require(URL(string: "https://github.com/owner/repo/pull/1")),
     )
+
     try await GitHubAdapter(runner: runner).submit(.init(
       item: item,
       expectedHead: head,
@@ -109,16 +117,19 @@ struct GitHubTests {
         body: "Review the entire file",
       ),
     ))
+
     #expect(writes.withLock { $0 } == 1)
   }
 
   @Test
   func `issue page skips P rs but preserves pagination`() async throws {
     let repository = try RepositoryID("owner/repo", host: "github.example.com")
+
     let runner = CommandRunner { executable, arguments, _ in
       #expect(executable == "gh")
       #expect(arguments.contains("github.example.com"))
       #expect(arguments.last?.contains("per_page=30") == true)
+
       let values: [[String: Any]] = (1 ... 30).map { number in
         [
           "number": number,
@@ -131,8 +142,10 @@ struct GitHubTests {
           "pull_request": [:],
         ]
       }
+
       return try CommandResult(output: JSONSerialization.data(withJSONObject: values))
     }
+
     let page = try await GitHubAdapter(runner: runner).list(repository, .issue, 1)
     #expect(page.items.isEmpty)
     #expect(page.nextPage == 2)
@@ -142,25 +155,30 @@ struct GitHubTests {
   func `content paths are encoded as data`() async throws {
     let runner = CommandRunner { executable, arguments, _ in
       #expect(executable == "gh")
+
       #expect(arguments
         .last == "repos/owner/repo/contents/Sources/odd%20%23%3F%3B%2Eswift?ref=\(String(repeating: "a", count: 40))")
+
       return CommandResult(output: Data([0, 255, 1]))
     }
+
     let data = try await GitHubAdapter(runner: runner).content(
       RepositoryID("owner/repo"),
       String(repeating: "a", count: 40),
       "Sources/odd #?;.swift",
     )
+
     #expect(data == Data([0, 255, 1]))
   }
 
   @Test
-  func `current branch with no PR is reported separately`() async throws {
+  func `current branch with no PR is reported separately`() async {
     let runner = CommandRunner { executable, arguments, _ in
       #expect(executable == "gh")
       #expect(arguments.prefix(2) == ["pr", "view"])
       return CommandResult(error: "no pull requests found for branch \"main\"\n", status: 1)
     }
+
     await #expect(throws: TataraError(.noCurrentPullRequest)) {
       try await GitHubAdapter(runner: runner).currentPullRequest(RepositoryID("owner/repo"))
     }
@@ -170,7 +188,7 @@ struct GitHubTests {
     ["HTTP 401: gh auth login", "dial tcp: connection refused", "GraphQL: Could not resolve to a Repository"],
     [TataraError.Code.authentication, .commandFailed, .commandFailed],
   ))
-  func `current branch lookup preserves GitHub failures`(message: String, code: TataraError.Code) async throws {
+  func `current branch lookup preserves GitHub failures`(message: String, code: TataraError.Code) async {
     let runner = CommandRunner { _, _, _ in CommandResult(error: message, status: 1) }
     await #expect(throws: TataraError(code, detail: "gh: \(message)")) {
       try await GitHubAdapter(runner: runner).currentPullRequest(RepositoryID("owner/repo"))
@@ -184,9 +202,11 @@ struct GitHubTests {
       #expect(arguments == ["api", "--hostname", "example.test", "user"])
       return .init(output: Data(#"{"login":"reviewer","id":152,"name":null}"#.utf8))
     }
+
     let account = try await GitHubAdapter(runner: runner).account(host: "example.test")
     #expect(account.id == "152")
     #expect(account.login == "reviewer")
+
     for value in [#"{"id":"wrong","login":"x"}"#, #"{"id":-1,"login":"x"}"#, #"{"id":1,"login":null}"#] {
       let invalid = GitHubAdapter(runner: .init { _, _, _ in .init(output: Data(value.utf8)) })
       await #expect(throws: TataraError.self) { try await invalid.accountIdentifier(host: "example.test") }
@@ -194,7 +214,7 @@ struct GitHubTests {
   }
 
   @Test
-  func `process error is visible`() async throws {
+  func `process error is visible`() async {
     let runner = CommandRunner { _, _, _ in CommandResult(error: "HTTP 401: gh auth login", status: 1) }
     await #expect(throws: TataraError(.authentication, detail: "gh: HTTP 401: gh auth login")) {
       try await runner.checked("gh", ["api", "user"])
@@ -211,6 +231,7 @@ struct GitHubTests {
       #expect((json?["query"] as? String)?.contains("pullRequests(first: 30") == true)
       return try .init(output: Self.listData(Array(1 ... 30)))
     }
+
     let page = try await GitHubAdapter(runner: runner).list(RepositoryID("owner/repo"), .pullRequest, 1)
     #expect(calls.withLock { $0 } == 1)
     #expect(page.nextPage == 2)
@@ -230,11 +251,15 @@ struct GitHubTests {
       if arguments.contains("graphql") {
         return try .init(output: Self.listData([1], nullStatus: true))
       }
+
       return .init(
-        output: Data(#"[{"number":1,"title":"PR","html_url":"https://github.com/owner/repo/pull/1","state":"open","labels":[]}]"#
-          .utf8)
+        output: Data(
+          #"[{"number":1,"title":"PR","html_url":"https://github.com/owner/repo/pull/1","state":"open","labels":[]}]"#
+            .utf8
+        )
       )
     }
+
     let page = try await GitHubAdapter(runner: runner).list(RepositoryID("owner/repo"), .pullRequest, 1)
     let info = try #require(page.items.first?.github)
     #expect(info.reviewDecision == nil && info.checksState == nil && info.commentCount == nil)
@@ -242,7 +267,7 @@ struct GitHubTests {
   }
 
   @Test
-  func `partial GraphQL errors and omitted metadata fail visibly`() async throws {
+  func `partial GraphQL errors and omitted metadata fail visibly`() async {
     for payload in [
       #"{"data":{"repository":{}},"errors":[{"message":"Access denied"}]}"#,
       #"{"data":{"repository":{"p1":null}}}"#,
@@ -251,6 +276,7 @@ struct GitHubTests {
         if arguments.contains("graphql") {
           return .init(output: Data(payload.utf8))
         }
+
         return .init(
           output: Data(
             #"[{"number":1,"title":"PR","html_url":"https://github.com/owner/repo/pull/1","state":"open","labels":[]}]"#
@@ -258,6 +284,7 @@ struct GitHubTests {
           )
         )
       }
+
       await #expect(throws: TataraError.self) { try await GitHubAdapter(runner: runner).list(
         RepositoryID("owner/repo"),
         .pullRequest,
@@ -272,7 +299,9 @@ struct GitHubTests {
       if arguments.contains("graphql") {
         return try .init(output: Self.listData([1], overflowing: true))
       }
+
       #expect(arguments.last == "repos/owner/repo/pulls/1")
+
       return try .init(output: JSONSerialization.data(withJSONObject: [
         "number": 1,
         "title": "PR 1",
@@ -282,6 +311,7 @@ struct GitHubTests {
         "labels": (0 ..< 101).map { ["name": "label-\($0)"] },
       ]))
     }
+
     let page = try await GitHubAdapter(runner: runner).list(RepositoryID("owner/repo"), .pullRequest, 1)
     #expect(page.items[0].labels.count == 101)
     #expect(page.items[0].github?.commits == 2)
@@ -293,8 +323,10 @@ struct GitHubTests {
       if arguments.contains("graphql") {
         return try .init(output: Self.summaryData([101]))
       }
+
       #expect(arguments.last?.contains("page=2") == true)
       #expect(arguments.last?.contains("per_page=30") == true)
+
       return .init(
         output: Data(
           #"[{"number":101,"title":"PR 101","html_url":"https://github.com/owner/repo/pull/101","state":"open","labels":[]}]"#
@@ -302,6 +334,7 @@ struct GitHubTests {
         )
       )
     }
+
     let page = try await GitHubAdapter(runner: runner).list(RepositoryID("owner/repo"), .pullRequest, 2)
     #expect(page.items.first?.id.number == 101)
     #expect(page.items.first?.github?.changedFiles == 3)
@@ -313,6 +346,7 @@ struct GitHubTests {
       if arguments.contains("graphql") {
         return try .init(output: Self.listData([1], overflowing: true))
       }
+
       return .init(
         output: Data(
           #"{"number":1,"title":"PR","html_url":"https://github.com/owner/repo/pull/1","state":"open","labels":[],"updated_at":"2026-09-09T00:00:00Z"}"#
@@ -320,6 +354,7 @@ struct GitHubTests {
         )
       )
     }
+
     do {
       _ = try await GitHubAdapter(runner: runner).list(RepositoryID("owner/repo"), .pullRequest, 1)
       Issue.record("Mixed snapshots were accepted.")

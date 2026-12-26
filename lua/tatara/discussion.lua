@@ -49,20 +49,27 @@ return function(Session)
           kind = 'tatara.remove_draft',
           prompt = t('Remove pending comment') .. ' · ' .. item.path .. ':' .. item.line,
         }, function(choice)
-          if choice ~= t('Remove') or self.form ~= form or api.nvim_get_current_buf() ~= form.list_buf or current() ~= item then
+          if
+            choice ~= t('Remove')
+            or self.form ~= form
+            or api.nvim_get_current_buf() ~= form.list_buf
+            or current() ~= item
+          then
             return
           end
-          self:call(
-            'draft.remove',
-            { id = item.id, expectedBody = item.body, head = form.head, number = form.number, mergeBase = form.mergeBase },
-            function(items)
-              self.draft = items
-              self:render_review_drafts(form)
-              self:repaint()
-              self:render_files()
-              self:emit('DraftChanged', { count = #items })
-            end
-          )
+          self:call('draft.remove', {
+            id = item.id,
+            expectedBody = item.body,
+            head = form.head,
+            number = form.number,
+            mergeBase = form.mergeBase,
+          }, function(items)
+            self.draft = items
+            self:render_review_drafts(form)
+            self:repaint()
+            self:render_files()
+            self:emit('DraftChanged', { count = #items })
+          end)
         end)
       end, { buffer = form.list_buf, desc = 'Tatara: remove pending comment' })
       vim.keymap.set('n', '<CR>', function()
@@ -159,7 +166,10 @@ return function(Session)
         state.edit = (state.edit or 0) + 1
         local edit = state.edit
         local function current()
-          return self.form == state and self.mode == 'review' and state.edit == edit and api.nvim_buf_is_valid(state.buf)
+          return self.form == state
+            and self.mode == 'review'
+            and state.edit == edit
+            and api.nvim_buf_is_valid(state.buf)
             and tick == api.nvim_buf_get_changedtick(state.buf)
             and (self.opts.local_base or event == ({ 'COMMENT', 'APPROVE', 'REQUEST_CHANGES' })[state.event])
         end
@@ -230,9 +240,9 @@ return function(Session)
     form.render()
     vim.b[form.buf].tatara_dialog = {
       title = t('Finish review'),
-      hints = ':write · ' .. t('Preview') .. (self.detail.item.kind == 'issue' and '' or
-        '   g1/g2/g3 · ' .. t('Comment') .. '/' .. t('Approve') .. '/' .. t('Request changes'))
-        .. '   Esc/q · ' .. t('Back'),
+      hints = ':write · ' .. t('Preview') .. (self.detail.item.kind == 'issue' and '' or '   g1/g2/g3 · ' .. t(
+        'Comment'
+      ) .. '/' .. t('Approve') .. '/' .. t('Request changes')) .. '   Esc/q · ' .. t('Back'),
     }
     api.nvim_set_current_win(self.right_win)
     require('tatara.chrome').refresh(self, true)
@@ -565,7 +575,9 @@ return function(Session)
       local heading = '## @' .. comment.author
       local anchor = comment.anchor
       if known(anchor) and known(anchor.path) then
-        heading = heading .. ' · ' .. anchor.path
+        heading = heading
+          .. ' · '
+          .. anchor.path
           .. (known(anchor.line) and (':' .. anchor.line) or '')
           .. (known(anchor.side) and (' · ' .. anchor.side) or '')
       end

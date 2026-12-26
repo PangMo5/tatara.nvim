@@ -24,9 +24,11 @@ extension Smoke {
       if let selected, !selected.contains(name) {
         continue
       }
+
       if user, ProcessInfo.processInfo.environment["TATARA_UI_AUDIT_USER_CONFIG"] != "1" {
         continue
       }
+
       let audit = try EditorAudit(
         root: root,
         backend: backend,
@@ -36,45 +38,59 @@ extension Smoke {
         rows: rows,
         user: user,
       )
+
       defer { audit.terminal.close() }
+
       try audit.wait(
         "ready",
         "local s=A.session(); return s and s.mode=='combined' and require('tatara.diff').document(vim.api.nvim_win_get_buf(s.right_win)) and not next(s.rpc.pending)",
       )
+
       try audit.capture("workspace")
+
       if name == "wide" || name == "compact" {
         for section in ["overview", "discussion", "checks"] {
           try audit.lua("A.session():\(section)()")
           try audit.wait(section, "return A.session().mode=='\(section)' and not next(A.session().rpc.pending)")
           try audit.capture(section)
         }
+
         try audit.lua("A.session():combined()")
         try audit.wait("return to diff", "return A.session().mode=='combined' and not next(A.session().rpc.pending)")
       }
+
       try audit.lua("local s=A.session(); vim.api.nvim_set_current_win(s.right_win)")
+
       try audit.lua("""
         A.scroll_calls=0; A.scroll_events=0
         local d=require('tatara.diff'); local sync=d.sync
         d.sync=function(...) A.scroll_calls=A.scroll_calls+1; return sync(...) end
         vim.api.nvim_create_autocmd('WinScrolled',{callback=function() A.scroll_events=A.scroll_events+1 end})
         """)
+
       try audit.capture("focused-diff")
+
       if user {
         audit.terminal.key("gFG")
+
         try audit.wait(
           "cursor-only file preview",
           "local s=A.session(); local d=require('tatara.diff').document(vim.api.nvim_win_get_buf(s.right_win)); return vim.api.nvim_get_current_win()==s.files_win and d and #d.results==1 and d.results[1].path=='Sources/Selection.swift'",
         )
+
         try audit.capture("focused-file-preview")
         audit.terminal.key("k")
+
         try audit.wait(
           "previous file preview",
           "local s=A.session(); local d=require('tatara.diff').document(vim.api.nvim_win_get_buf(s.right_win)); return d and #d.results==1 and d.results[1].path=='Sources/ReviewQueue.swift'",
         )
+
         audit.terminal.key("gg")
         try audit.wait("root preview restored", "return A.session().mode=='combined' and #A.session().projection_results==2")
         try audit.lua("vim.api.nvim_set_current_win(A.session().right_win)")
       }
+
       if columns >= 160 {
         // Make the tiny fixture overflow with the user's scrolling margins.
         // Preserve those settings rather than overriding them for the test.
@@ -82,64 +98,81 @@ extension Smoke {
           audit.terminal.resize(columns: columns, rows: 24)
           try audit.wait("scroll viewport", "return vim.o.lines==24")
         }
+
         audit.terminal.key("6\u{5}")
         try audit.wait("native diff scrolling", "return vim.fn.line('w0')>1")
         try audit.capture("scrolled-diff")
         audit.terminal.key("ggzt")
         try audit.wait("diff header restored", "return vim.fn.line('w0')==1")
+
         if rows > 24 {
           audit.terminal.resize(columns: columns, rows: rows)
           try audit.wait("full viewport restored", "return vim.o.lines==\(rows)")
         }
       }
+
       // Long paths and literal statusline syntax must not consume the title or revision.
       if name == "wide" {
         try audit
           .lua(
             "local s=A.session(); A.repository=s.repository; s.repository='github.com/example/프로젝트-非常に長い-repository-%name'; require('tatara.chrome').refresh(s,true)"
           )
+
         try audit.capture("unicode-title")
         try audit.lua("A.session().repository=A.repository")
+
         try audit.lua("""
           local s=A.session(); local api=vim.api; local doc=require('tatara.diff').document(api.nvim_win_get_buf(s.right_win))
           for row,p in pairs(doc.locations) do if p.path=='Sources/ReviewQueue.swift' and p.side=='RIGHT' and p.line==5 then
             api.nvim_set_current_win(s.right_win); api.nvim_win_set_cursor(s.right_win,{row,p.offset}); break end end
           """)
+
         audit.terminal.key("c")
         try audit.wait("projected composer", "return vim.bo.buftype=='acwrite'")
         audit.terminal.key("Projected draft preserved")
         try audit.capture("projected-comment")
         audit.terminal.resize(columns: 80, rows: 32)
+
         try audit.wait(
           "projected composer reflow",
           "return A.session().narrow and vim.bo.buftype=='acwrite' and vim.api.nvim_win_get_width(0)<=80",
         )
+
         try audit.capture("projected-comment-stacked")
         audit.terminal.resize(columns: 176, rows: 48)
+
         try audit.wait(
           "projected composer restored",
           "return not A.session().narrow and vim.bo.buftype=='acwrite' and vim.api.nvim_win_get_width(0)>80",
         )
+
         try audit.capture("projected-comment-wide")
         audit.terminal.key("\u{1b}\u{1b}")
+
         try audit.wait(
           "projected source restored",
           "return vim.bo.filetype=='tatara-diff' and require('tatara').get_context().line==5",
         )
+
         audit.terminal.key("c")
         try audit.wait("projected draft retained", "return vim.bo.buftype=='acwrite'")
+
         try audit
           .lua(
             "assert(table.concat(vim.api.nvim_buf_get_lines(0,0,-1,false),'\\n')=='Projected draft preserved'); vim.api.nvim_buf_set_lines(0,0,-1,false,{''})"
           )
+
         audit.terminal.key("\u{1b}\u{1b}")
         try audit.wait("projected editor closed", "return vim.bo.filetype=='tatara-diff'")
       }
+
       try audit.lua("require('tatara').open_file('Sources/ReviewQueue.swift', {side='RIGHT',line=5,native=true})")
+
       try audit.wait(
         "native source",
         "return vim.bo.buftype=='' and A.session().current_buffers and not next(A.session().rpc.pending)",
       )
+
       try audit.capture("native-source")
       try audit.lua("require('tatara').mark_hunk_reviewed()")
       try audit.wait("saved hunk progress", "return next(A.session().reviewed_hunks) and not next(A.session().rpc.pending)")
@@ -157,32 +190,45 @@ extension Smoke {
       audit.terminal.key("c")
       try audit.wait("inline editor", "return vim.bo.buftype=='acwrite' and vim.api.nvim_win_get_config(0).relative~=''")
       try audit.capture("comment")
+
       if name == "wide" {
         audit.terminal.resize(columns: 80, rows: 32)
+
         try audit.wait(
           "active composer reflow",
           "return vim.o.columns==80 and vim.api.nvim_win_get_width(0)<=80 and A.session().narrow",
         )
+
         try audit.capture("comment-resized-stacked")
         audit.terminal.resize(columns: 176, rows: 48)
+
         try audit.wait(
           "active composer wide",
           "return vim.o.columns==176 and vim.api.nvim_win_get_width(0)>80 and not A.session().narrow",
         )
+
         try audit.capture("comment-resized-wide")
       }
+
       audit.terminal.key("A comment from the visual audit.\u{1b}:write\r")
       try audit.wait("saved draft", "return #A.session().draft==1 and vim.bo.buftype~='acwrite'")
       audit.terminal.key("R")
+
       try audit.wait(
         "review editor",
         "local s=A.session(); return s.form and s.form.kind=='review' and s.form.windows.drafts and vim.api.nvim_win_is_valid(s.form.windows.drafts)",
       )
+
       try audit.capture("review")
       audit.terminal.key("A review from the visual audit.\u{1b}g2:write\r")
       try audit.wait("review preview", "return A.session().mode=='preview' and not next(A.session().rpc.pending)")
       try audit.capture("preview")
-      try expect(audit.terminal.text.contains("This will be posted to GitHub."), "The submission warning is outside the viewport.")
+
+      try expect(
+        audit.terminal.text.contains("This will be posted to GitHub."),
+        "The submission warning is outside the viewport.",
+      )
+
       try expect(audit.terminal.text.contains("@demo"), "The preview must show the active GitHub account.")
       audit.terminal.key("\u{1b}")
       try audit.wait("review restored", "return A.session().mode=='review'")
@@ -203,35 +249,43 @@ extension Smoke {
       try audit.capture("filters")
       audit.terminal.key("\u{17}j")
       try audit.capture("focused-presets")
+
       // Leave through the actual query buffer, preserving native C-w behavior.
       try audit.lua("vim.api.nvim_set_current_win(A.session().right_win)")
       audit.terminal.key("\u{1b}")
       try audit.wait("filters closed", "return not A.session().form and vim.bo.buftype=='' and not next(A.session().rpc.pending)")
       try audit.lua("require('tatara').list()")
+
       try audit.wait(
         "list preview",
         "local s=A.session(); return s.mode=='list' and s.preview_selected and not next(s.rpc.pending)",
       )
+
       try audit.capture("selection")
       audit.terminal.key("\u{1b}")
+
       try audit.wait(
         "list closed",
         "return A.session().mode=='diff' and vim.bo.buftype=='' and not next(A.session().rpc.pending)",
       )
+
       if user {
         for (name, invocation, query) in [("file-picker", "find_files", "selection"), ("content-picker", "grep", "guard")] {
           try audit.lua("vim.schedule(function() require('tatara').\(invocation)() end)")
           try audit.wait("configured picker", "return _G.MiniPick and MiniPick.get_picker_opts()")
           audit.terminal.key(query)
+
           try audit.wait(
             "live picker results",
             "local p=MiniPick.get_picker_state(); local m=MiniPick.get_picker_matches(); return p and not p.is_busy and m and m.current",
           )
+
           try audit.capture(name)
           audit.terminal.key("\u{1b}")
           try audit.wait("picker closed", "return not MiniPick.get_picker_opts()")
         }
       }
+
       if name == "wide" {
         for border in ["none", "single", "double", "rounded"] {
           try audit.lua("vim.o.winborder='\(border)'; require('tatara').comment()")
@@ -240,13 +294,16 @@ extension Smoke {
           audit.terminal.key("\u{1b}\u{1b}")
           try audit.wait("comment closed", "return vim.bo.buftype~='acwrite'")
         }
+
         for flavor in ["latte", "inherit", "mocha"] {
           try audit
             .lua(
               "vim.o.background='\(flavor == "latte" ? "light" : "dark")'; require('tatara.config').get().theme='\(flavor)'; require('tatara.theme').apply(true); require('tatara.chrome').refresh(A.session(),true)"
             )
+
           try audit.capture("theme-\(flavor)")
         }
+
         audit.terminal.resize(columns: 80, rows: 32)
         try audit.wait("live narrow reflow", "return vim.o.columns==80 and A.session().narrow")
         try audit.capture("resized-stacked")
@@ -254,10 +311,12 @@ extension Smoke {
         try audit.wait("live wide reflow", "return vim.o.columns==176 and not A.session().narrow")
         try audit.capture("resized-wide")
       }
+
       try audit
         .lua(
           "require('tatara.config').notify('Check your configuration.\\nA detailed notification must fit the review workspace.',vim.log.levels.ERROR)"
         )
+
       try audit.capture("notification")
       try audit.lua("require('tatara').close()")
       try audit.capture("restored-editor", chrome: false)
@@ -278,17 +337,21 @@ private final class EditorAudit {
   init(root: URL, backend: URL, nvim: URL, name: String, columns: Int, rows: Int, user: Bool) throws {
     self.nvim = nvim
     socket = FileManager.default.temporaryDirectory.appendingPathComponent("tatara-ui-\(UUID()).sock")
+
     let output = ProcessInfo.processInfo.environment["TATARA_UI_AUDIT_OUTPUT"]
       .map { URL(fileURLWithPath: $0) } ?? root.appendingPathComponent(".artifacts/neovim-ui-audit")
+
     artifacts = output.appendingPathComponent(name)
     var arguments = user ? ["-n"] : ["--clean", "-u", root.appendingPathComponent("tests/nvim/pty_init.lua").path]
     arguments += ["-i", "NONE", "--listen", socket.path, "--cmd", "lua vim.opt.rtp:prepend(vim.env.TATARA_SOURCE_ROOT)"]
+
     if user {
       arguments += [
         "-c",
         "lua vim.opt.rtp:prepend(vim.env.TATARA_SOURCE_ROOT); vim.api.nvim_create_autocmd('User',{pattern='TataraReady',once=true,callback=function() if package.loaded.persisted then require('persisted').stop() end end}); require('tatara').setup({backend=vim.env.TATARA_TEST_BACKEND,reduce_motion=true}); require('tatara').start({demo=true})",
       ]
     }
+
     terminal = try PTY(
       binary: nvim,
       arguments: arguments,
@@ -299,7 +362,9 @@ private final class EditorAudit {
       cwd: user ? artifacts : root,
       artifacts: artifacts,
     )
+
     try terminal.wait("Keep review navigation within bounds")
+
     try lua(
       "_G.TataraUIAudit={}; function TataraUIAudit.session() return require('tatara.chrome').sessions[vim.api.nvim_get_current_tabpage()] end"
     )
@@ -322,9 +387,11 @@ private final class EditorAudit {
     try process.run()
     let data = output.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
+
     guard process.terminationStatus == 0 else {
       throw SmokeError("Editor audit RPC failed: \(String(decoding: data, as: UTF8.self))")
     }
+
     return try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
   }
 
@@ -335,9 +402,12 @@ private final class EditorAudit {
         terminal.read(for: 0.03)
         return
       }
+
       terminal.read(for: 0.02)
     }
+
     try terminal.snapshot("failure")
+
     let diagnostics = try lua("""
       local modules={}; for name,m in pairs(package.loaded) do
         if name:match('^tatara') and type(m)=='table' then
@@ -346,14 +416,17 @@ private final class EditorAudit {
       end
       return {messages=vim.fn.execute('messages'),modules=modules,context=require('tatara').get_context(),runtime=vim.o.runtimepath}
       """)
+
     try JSONSerialization.data(withJSONObject: diagnostics, options: [.prettyPrinted, .sortedKeys])
       .write(to: artifacts.appendingPathComponent("failure.json"))
+
     throw SmokeError("UI audit timed out: \(label), \(artifacts.path)")
   }
 
   func capture(_ name: String, chrome: Bool = true) throws {
     terminal.read(for: 0.03)
     try terminal.screenshot(name)
+
     let windows = try lua("""
       local api=vim.api; local result={}
       vim.cmd('redraw!')
@@ -443,8 +516,10 @@ private final class EditorAudit {
       end
       vim.cmd('redraw!'); return result
       """)
+
     try JSONSerialization.data(withJSONObject: windows, options: [.prettyPrinted, .sortedKeys])
       .write(to: artifacts.appendingPathComponent(name + ".json"))
+
     terminal.read(for: 0.08)
     try terminal.screenshot(name)
   }

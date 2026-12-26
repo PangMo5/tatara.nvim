@@ -15,6 +15,7 @@ struct LocalComparisonTests {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let source = root.appendingPathComponent("linked")
+
     @Sendable
     func git(_ directory: URL, _ args: String...) async throws -> String {
       try await CommandRunner.live.checked("git", [
@@ -26,6 +27,7 @@ struct LocalComparisonTests {
         "commit.gpgsign=false",
       ] + args).text.trimmingCharacters(in: .newlines)
     }
+
     _ = try await git(root, "init", "-q", "-b", "base")
     _ = try await git(root, "config", "user.name", "Tatara Fixture")
     _ = try await git(root, "config", "user.email", "tatara@localhost")
@@ -53,6 +55,7 @@ struct LocalComparisonTests {
       "source": .string(source.path),
       "worktrees": try .encode(AnalysisWorktreePolicy(enabled: false)),
     ]))
+
     let opened = try await backend.call("open", .object(["kind": .string("localComparison")]))
     let original = try opened.decode(ItemDetail.self)
     #expect(original.revision == .init(mergeBase: base, head: head))

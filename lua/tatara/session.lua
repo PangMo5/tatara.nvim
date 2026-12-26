@@ -1926,7 +1926,8 @@ function Session:preview(value, on_back)
       true,
       function()
         if api.nvim_buf_is_valid(buf) then
-          vim.b[buf].tatara_dialog = { title = t('Check GitHub before submitting again.'), hints = 'Esc/q · ' .. t('Edit') }
+          vim.b[buf].tatara_dialog =
+            { title = t('Check GitHub before submitting again.'), hints = 'Esc/q · ' .. t('Edit') }
           require('tatara.chrome').refresh(self, true)
         end
       end
@@ -2034,7 +2035,9 @@ function Session:comment(opts)
     comment.body = table.concat(api.nvim_buf_get_lines(editor_buf, 0, -1, false), '\n')
     local tick = api.nvim_buf_get_changedtick(editor_buf)
     local function current()
-      return self.inline_editor and self.inline_editor.buf == editor_buf and api.nvim_buf_is_valid(editor_buf)
+      return self.inline_editor
+        and self.inline_editor.buf == editor_buf
+        and api.nvim_buf_is_valid(editor_buf)
         and api.nvim_buf_get_changedtick(editor_buf) == tick
     end
     local function finish()

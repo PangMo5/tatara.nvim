@@ -33,9 +33,11 @@ struct ReviewSessionTests {
     #expect(listing.count == 1)
     let row = try #require(listing.first)
     _ = try await reopened.change(owner, .summary("Newer editor", .comment))
+
     await #expect(throws: TataraError.self) {
       try await store.remove(owner, id: row.id, expectedUpdatedAt: row.updatedAt)
     }
+
     let current = try #require(try await reopened.list(owner).first)
     try await reopened.remove(owner, id: current.id, expectedUpdatedAt: current.updatedAt)
     #expect(try await reopened.load(owner).drafts.isEmpty)
@@ -48,6 +50,7 @@ struct ReviewSessionTests {
     let store = try await ReviewSessionStore.open(at: url)
     let owner = try identity()
     _ = try await store.change(owner, .summary("Private review", .comment))
+
     let other = try identity(
       account: field == "account" ? "other" : "first",
       repository: field == "repository" ? "owner/other" : "owner/project",
@@ -56,6 +59,7 @@ struct ReviewSessionTests {
       head: field == "head" ? "other-head" : "head",
       base: field == "base" ? "other-base" : "base",
     )
+
     #expect(try await store.load(other) == ReviewSessionState())
   }
 
@@ -98,6 +102,7 @@ struct ReviewSessionTests {
       path: "Sources/a:b.swift",
       patch: "@@ -0,0 +1,3 @@\n+one\n+two\n+three\n@@ -9 +12,0 @@ name\n-old\n@@ - +1 @@\n",
     )
+
     let hunks = ReviewHunk.parse(file)
     #expect(hunks.count == 2)
     #expect(hunks.first?.oldCount == 0)
@@ -123,6 +128,7 @@ struct ReviewSessionTests {
       author: "author",
       url: URL(string: "https://github.com/owner/project/pull/1")!,
     )
+
     return ReviewSessionIdentity(account: account, detail: .init(item: item, revision: .init(mergeBase: base, head: head)))
   }
 

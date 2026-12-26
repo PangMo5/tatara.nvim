@@ -45,30 +45,40 @@ do {
     var command = ["toolchain"]
     var error: String?
   }
+
   let scenarios = [
     Scenario(name: "matching RC compiler and SDK"),
     Scenario(name: "stable Xcode", build: "27C47", command: ["toolchain", "--release"]),
     Scenario(name: "wrong Xcode", xcode: "27.1", error: "Tatara requires Xcode 27.3"),
     Scenario(name: "wrong compiler", swift: "6.3.3", error: "Swift 6.4.4 compiler"),
     Scenario(name: "wrong SDK", sdk: "27.1", error: "macOS 27.3 SDK"),
-    Scenario(name: "RC release validation", command: ["toolchain", "--release"], error: "Binary releases require the stable Xcode"),
+    Scenario(
+      name: "RC release validation",
+      command: ["toolchain", "--release"],
+      error: "Binary releases require the stable Xcode",
+    ),
     Scenario(name: "RC release build", command: ["build", "release"], error: "Binary releases require the stable Xcode"),
   ]
+
   for scenario in scenarios {
     let tools = [
       "xcodebuild": "Xcode \(scenario.xcode)\nBuild version \(scenario.build)",
       "swift": "Apple Swift version \(scenario.swift)",
       "xcrun": scenario.sdk,
     ]
+
     for (name, value) in tools {
       let executable = fixtures.appendingPathComponent(name)
+
       // These constant-output executable fixtures never run build, signing or forge commands.
       let source = name == "xcrun"
         ? "#!/bin/sh\ncase \"$3\" in --show-sdk-path) printf '%s\\n' '/SDKs/MacOSX\(scenario.sdk).sdk' ;; *) printf '%s\\n' '\(value)' ;; esac\n"
         : "#!/bin/sh\nprintf '%s\\n' '\(value)'\n"
+
       try source.write(to: executable, atomically: true, encoding: .utf8)
       try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
     }
+
     var childEnvironment = environment
     childEnvironment["PATH"] = fixtures.path + ":/usr/bin:/bin"
     let (status, output) = try execute(compiler, [script] + scenario.command, environment: childEnvironment)
@@ -79,8 +89,10 @@ do {
     } else if status != 0 {
       throw TestFailure(description: "\(scenario.name) failed: \(output)")
     }
+
     print("Passed: \(scenario.name)")
   }
+
   print("Verified \(scenarios.count) toolchain contracts.")
 } catch {
   FileHandle.standardError.write(Data("\(error)\n".utf8))

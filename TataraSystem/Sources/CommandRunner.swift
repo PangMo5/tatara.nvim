@@ -37,6 +37,7 @@ public struct CommandRunner: Sendable {
 
   public static let live = Self { executable, arguments, input in
     try Task.checkCancellation()
+
     return try await withThrowingTaskGroup(of: CommandResult.self) { group in
       group.addTask {
         try Task.checkCancellation()
@@ -62,22 +63,28 @@ public struct CommandRunner: Sendable {
           output: .bytes(limit: 16 * 1024 * 1024),
           error: .string(limit: 65536),
         )
+
         try Task.checkCancellation()
+
         let status: Int32 =
           switch result.terminationStatus {
           case .exited(let code): code
           case .signaled(let signal): 128 + signal
           }
+
         let output = Data(result.standardOutput)
         guard output.count < 16 * 1024 * 1024 else {
           throw TataraError(.incompleteResponse, detail: "Command output exceeds 16 MiB.")
         }
+
         return CommandResult(output: output, error: result.standardError, status: status)
       }
+
       group.addTask {
         try await Task.sleep(for: .seconds(60))
         throw TataraError(.timedOut, detail: executable)
       }
+
       defer { group.cancelAll() }
       guard let result = try await group.next() else { throw CancellationError() }
       return result
@@ -90,10 +97,19 @@ public struct CommandRunner: Sendable {
     try Task.checkCancellation()
     let result = try await run(executable, arguments, input)
     guard result.status == 0 else {
-      let code: TataraError.Code = result.error.contains("gh auth login") || result.error
-        .contains("HTTP 401") ? .authentication : .commandFailed
+      let code: TataraError.Code =
+        if
+          result.error.contains("gh auth login") || result.error
+            .contains("HTTP 401")
+        {
+          .authentication
+        } else {
+          .commandFailed
+        }
+
       throw TataraError(code, detail: TerminalText.sanitize("\(executable): \(result.error)"))
     }
+
     return result
   }
 

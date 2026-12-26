@@ -26,6 +26,7 @@ public struct RepositoryID: Hashable, Codable, Sendable, CustomStringConvertible
       host.unicodeScalars.allSatisfy(allowed.contains),
       !host.hasPrefix("-")
     else { throw TataraError(.invalidRepository, detail: "Expected OWNER/REPO and a hostname.") }
+
     self.forge = forge
     self.host = host.lowercased()
     owner = String(parts[0])
@@ -71,6 +72,7 @@ public struct PullRequestTarget: Sendable {
       let number = Int(path[4]),
       (1 ... 9_007_199_254_740_991).contains(number)
     else { throw TataraError(.configuration, detail: "Expected an HTTPS pull request URL: https://HOST/OWNER/REPO/pull/NUMBER.") }
+
     repository = try RepositoryID("\(path[1])/\(path[2])", host: host)
     self.number = number
   }
@@ -84,7 +86,8 @@ public struct PullRequestTarget: Sendable {
 
 // MARK: - ItemKind
 
-public enum ItemKind: String, JSONSerializable, JSONDeserializable, Codable, CaseIterable, Sendable { case pullRequest, issue, localComparison }
+public enum ItemKind: String, JSONSerializable, JSONDeserializable, Codable, CaseIterable,
+  Sendable { case pullRequest, issue, localComparison }
 
 // MARK: - ItemState
 
@@ -447,31 +450,41 @@ public struct ItemDetail: Equatable, Codable, Sendable {
     fileTree = FileTree(paths: files.map(\.path))
     fileIndices = Dictionary(files.enumerated().map { ($0.element.path, $0.offset) }, uniquingKeysWith: { first, _ in first })
     self.comments = comments
+
     commentIndices = Dictionary(
       comments.enumerated().map { ($0.element.key, $0.offset) },
       uniquingKeysWith: { first, _ in first },
     )
+
     fileCommentCounts = comments.reduce(into: [:]) { counts, comment in
       if let path = comment.anchor?.path {
         counts[path, default: 0] += 1
       }
     }
+
     self.metadata = metadata
+
     let itemBytes = [item.title, item.author, item.body, item.url.absoluteString].reduce(512) { $0 + $1.utf8.count }
       + item.labels.reduce(0) { $0 + $1.utf8.count + 32 }
+
     let fileBytes = files.reduce(0) { $0 + $1.path.utf8.count * 3 + ($1.previousPath?.utf8.count ?? 0)
       + ($1.patch?.utf8.count ?? 0) + 512
     }
+
     let commentBytes = comments.reduce(0) { $0 + $1.body.utf8.count + $1.author.utf8.count
       + ($1.context?.utf8.count ?? 0) + 128
     }
+
     let metadataBytes: Int =
-      if case .github(let value) = metadata {
+      switch metadata {
+      case .github(let value):
         (value.checks + value.reviews + [value.baseBranch, value.headBranch, value.mergeableState])
           .reduce(0) { $0 + $1.utf8.count + 32 }
-      } else {
+
+      default:
         0
       }
+
     let commentIndexBytes = fileCommentCounts.keys.reduce(0) { $0 + $1.utf8.count + 64 }
     estimatedByteCount = itemBytes + fileBytes + commentBytes + commentIndexBytes + metadataBytes
       + (item.github?.estimatedByteCount ?? 0)
@@ -636,6 +649,7 @@ public struct ReviewSubmission: Equatable, Sendable {
   public var body: String
   public var comments: [InlineComment]
   public var expectedMergeBase: String?
+
   /// Publish one inline comment without creating or submitting a pending review.
   public var singleComment: Bool
   public var fileComment: ReviewFileComment?
@@ -868,7 +882,26 @@ public struct CommentMutation: Equatable, Sendable {
 
 }
 
+// MARK: - RepositoryID + JSONDeserializable
+
 extension RepositoryID: JSONDeserializable {
+
+  // MARK: Public
+
+  public static func deserialize(
+    from decoder: consuming some JSONDeserializerProtocol & ~Copyable &
+      ~Escapable
+  ) throws(DeserializationError) -> Self {
+    let value = try decoder.deserialize(Components.self)
+    do {
+      return try Self(value.owner + "/" + value.name, host: value.host, forge: value.forge)
+    } catch {
+      throw .dataCorrupted(message: "Invalid repository identity")
+    }
+  }
+
+  // MARK: Internal
+
   @JSONDeserializable
   struct Components {
     let forge: ForgeKind
@@ -877,18 +910,49 @@ extension RepositoryID: JSONDeserializable {
     let name: String
   }
 
-  public static func deserialize(from decoder: consuming some JSONDeserializerProtocol & ~Copyable & ~Escapable) throws(DeserializationError) -> Self {
-    let value = try decoder.deserialize(Components.self)
-    do {
-      return try Self(value.owner + "/" + value.name, host: value.host, forge: value.forge)
-    } catch {
-      throw .dataCorrupted(message: "Invalid repository identity")
-    }
-  }
 }
 
+// MARK: - ForgeMetadata + JSONSerializable, JSONDeserializable
+
 extension ForgeMetadata: JSONSerializable, JSONDeserializable {
-  // The existing enum representation uses one case key and an unlabeled payload.
+
+  // MARK: Public
+
+  public static func deserialize(
+    from decoder: consuming some JSONDeserializerProtocol & ~Copyable &
+      ~Escapable
+  ) throws(DeserializationError) -> Self {
+    var fields = try decoder.beginStruct()
+    let value: Self
+    switch try fields.nextKey() {
+    case "github": value = .github(try fields.nextValue().deserialize(GitHubValue.self)._0)
+    case "localComparison": value = .localComparison(try fields.nextValue().deserialize(LocalValue.self)._0)
+    default: throw .dataCorrupted(message: "Unknown forge metadata")
+    }
+
+    guard try fields.nextKey() == nil else { throw .dataCorrupted(message: "Ambiguous forge metadata") }
+    try fields.finish()
+    return value
+  }
+
+  public func serialize(
+    to serializer: consuming some JSONSerializerProtocol & ~Copyable &
+      ~Escapable
+  ) throws(SerializationError) {
+    var fields = try serializer.beginDictionary(pairCount: 1)
+    switch self {
+    case .github(let value):
+      try fields.serialize(key: "github", value: GitHubValue(_0: value))
+    case .localComparison(let value):
+      try fields.serialize(key: "localComparison", value: LocalValue(_0: value))
+    }
+
+    try fields.finish()
+  }
+
+  // MARK: Internal
+
+  /// The existing enum representation uses one case key and an unlabeled payload.
   @JSONSerializable
   @JSONDeserializable
   struct GitHubValue { let _0: GitHubMetadata }
@@ -897,33 +961,38 @@ extension ForgeMetadata: JSONSerializable, JSONDeserializable {
   @JSONDeserializable
   struct LocalValue { let _0: LocalComparisonMetadata }
 
-  public func serialize(to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable) throws(SerializationError) {
-    var fields = try serializer.beginDictionary(pairCount: 1)
-    switch self {
-    case .github(let value):
-      try fields.serialize(key: "github", value: GitHubValue(_0: value))
-    case .localComparison(let value):
-      try fields.serialize(key: "localComparison", value: LocalValue(_0: value))
-    }
-    try fields.finish()
-  }
-
-  public static func deserialize(from decoder: consuming some JSONDeserializerProtocol & ~Copyable & ~Escapable) throws(DeserializationError) -> Self {
-    var fields = try decoder.beginStruct()
-    let value: Self
-    switch try fields.nextKey() {
-    case "github": value = .github(try fields.nextValue().deserialize(GitHubValue.self)._0)
-    case "localComparison": value = .localComparison(try fields.nextValue().deserialize(LocalValue.self)._0)
-    default: throw .dataCorrupted(message: "Unknown forge metadata")
-    }
-    guard try fields.nextKey() == nil else { throw .dataCorrupted(message: "Ambiguous forge metadata") }
-    try fields.finish()
-    return value
-  }
 }
 
+// MARK: - ItemDetail + JSONSerializable, JSONDeserializable
+
 extension ItemDetail: JSONSerializable, JSONDeserializable {
-  // Construct derived tree and lookup tables once. They never belong in a cache or RPC payload.
+
+  // MARK: Public
+
+  public static func deserialize(
+    from decoder: consuming some JSONDeserializerProtocol & ~Copyable &
+      ~Escapable
+  ) throws(DeserializationError) -> Self {
+    let value = try decoder.deserialize(Record.self)
+    return Self(
+      item: value.item,
+      revision: value.revision,
+      files: value.files,
+      comments: value.comments,
+      metadata: value.metadata,
+    )
+  }
+
+  public func serialize(
+    to serializer: consuming some JSONSerializerProtocol & ~Copyable &
+      ~Escapable
+  ) throws(SerializationError) {
+    try serializer.serialize(Record(item: item, revision: revision, files: files, comments: comments, metadata: metadata))
+  }
+
+  // MARK: Internal
+
+  /// Construct derived tree and lookup tables once. They never belong in a cache or RPC payload.
   @JSONSerializable
   @JSONDeserializable
   struct Record {
@@ -934,17 +1003,47 @@ extension ItemDetail: JSONSerializable, JSONDeserializable {
     let metadata: ForgeMetadata?
   }
 
-  public func serialize(to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable) throws(SerializationError) {
-    try serializer.serialize(Record(item: item, revision: revision, files: files, comments: comments, metadata: metadata))
-  }
-
-  public static func deserialize(from decoder: consuming some JSONDeserializerProtocol & ~Copyable & ~Escapable) throws(DeserializationError) -> Self {
-    let value = try decoder.deserialize(Record.self)
-    return Self(item: value.item, revision: value.revision, files: value.files, comments: value.comments, metadata: value.metadata)
-  }
 }
 
+// MARK: - ChangedFile + JSONSerializable, JSONDeserializable
+
 extension ChangedFile: JSONSerializable, JSONDeserializable {
+
+  // MARK: Public
+
+  public static func deserialize(
+    from decoder: consuming some JSONDeserializerProtocol & ~Copyable &
+      ~Escapable
+  ) throws(DeserializationError) -> Self {
+    let record = try decoder.deserialize(Record.self)
+    return Self(
+      path: record.path,
+      previousPath: record.previousPath,
+      status: record.status,
+      additions: record.additions,
+      deletions: record.deletions,
+      patch: record.patch,
+      isNonSource: record.isNonSource,
+    )
+  }
+
+  public func serialize(
+    to serializer: consuming some JSONSerializerProtocol & ~Copyable &
+      ~Escapable
+  ) throws(SerializationError) {
+    try serializer.serialize(Record(
+      path: path,
+      previousPath: previousPath,
+      status: status,
+      additions: additions,
+      deletions: deletions,
+      patch: patch,
+      isNonSource: isNonSource,
+    ))
+  }
+
+  // MARK: Internal
+
   @JSONSerializable
   @JSONDeserializable
   struct Record {
@@ -957,12 +1056,4 @@ extension ChangedFile: JSONSerializable, JSONDeserializable {
     let isNonSource: Bool?
   }
 
-  public func serialize(to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable) throws(SerializationError) {
-    try serializer.serialize(Record(path: path, previousPath: previousPath, status: status, additions: additions, deletions: deletions, patch: patch, isNonSource: isNonSource))
-  }
-
-  public static func deserialize(from decoder: consuming some JSONDeserializerProtocol & ~Copyable & ~Escapable) throws(DeserializationError) -> Self {
-    let record = try decoder.deserialize(Record.self)
-    return Self(path: record.path, previousPath: record.previousPath, status: record.status, additions: record.additions, deletions: record.deletions, patch: record.patch, isNonSource: record.isNonSource)
-  }
 }

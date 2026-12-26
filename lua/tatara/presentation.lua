@@ -70,8 +70,10 @@ function M.items(s, lines)
   api.nvim_buf_clear_namespace(buf, ns, 0, -1)
   for index, item in ipairs(s.items) do
     local first = s.item_offsets[index]
-    local state = item.isDraft and 'TataraWarning' or item.state == 'merged' and 'TataraAction'
-      or item.state == 'closed' and 'TataraNegative' or 'TataraPositive'
+    local state = item.isDraft and 'TataraWarning'
+      or item.state == 'merged' and 'TataraAction'
+      or item.state == 'closed' and 'TataraNegative'
+      or 'TataraPositive'
     mark(buf, first - 1, 0, lines[first]:find(' ', 1, true) - 1, state)
     matches(buf, first - 1, lines[first], '#%d+', 'TataraAction')
     matches(buf, first, lines[first + 1], '@[%w_%-]+', 'TataraPath')

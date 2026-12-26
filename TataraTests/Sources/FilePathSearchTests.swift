@@ -23,6 +23,7 @@ struct FilePathSearchTests {
       #expect(result.first?.path == "Sources/SearchController.swift")
       #expect(result.map(\.score) == result.map(\.score).sorted(by: >))
     }
+
     #expect(try await FilePathSearch.ranked(paths, query: "oldvm").first?.path == "Deleted/OldViewModel.swift")
     #expect(try await FilePathSearch.ranked(paths, query: "").map(\.path) == paths)
   }
@@ -53,11 +54,12 @@ struct FilePathSearchTests {
   }
 
   @Test
-  func `cancellation never publishes partial results`() async throws {
+  func `cancellation never publishes partial results`() async {
     let task = Task {
       withUnsafeCurrentTask { $0?.cancel() }
       return try await FilePathSearch.ranked(["File.swift"], query: "file")
     }
+
     await #expect(throws: CancellationError.self) { try await task.value }
   }
 }

@@ -45,20 +45,25 @@ public struct SearchPattern: Sendable {
         stop.pointee = true
         return
       }
+
       if let match {
         if result.count >= 100_000 {
           exceededLimit = true
           stop.pointee = true
           return
         }
+
         result.append(match.range.location ..< match.range.location + match.range.length)
       }
     }
+
     try Task.checkCancellation()
+
     guard !exceededLimit else { throw TataraError(
       .invalidResponse,
       detail: "Search exceeds 100,000 matches; narrow the expression.",
     ) }
+
     return result
   }
 
@@ -72,11 +77,13 @@ public struct SearchPattern: Sendable {
         stop.pointee = true
         return
       }
+
       if match != nil {
         found = true
         stop.pointee = true
       }
     }
+
     try Task.checkCancellation()
     return found
   }

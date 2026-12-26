@@ -35,17 +35,21 @@ public enum AnalysisValue: Equatable, Sendable, Codable {
   // MARK: Public
 
   public var string: String? {
-    if case .string(let v) = self {
-      return v
+    switch self {
+    case .string(let v):
+      v
+    default:
+      nil
     }
-    return nil
   }
 
   public var array: [Self]? {
-    if case .array(let v) = self {
-      return v
+    switch self {
+    case .array(let v):
+      v
+    default:
+      nil
     }
-    return nil
   }
 
   public var integer: Int? {
@@ -54,10 +58,12 @@ public enum AnalysisValue: Equatable, Sendable, Codable {
   }
 
   public var boolean: Bool? {
-    if case .bool(let v) = self {
-      return v
+    switch self {
+    case .bool(let v):
+      v
+    default:
+      nil
     }
-    return nil
   }
 
   public func encode(to encoder: any Encoder) throws {
@@ -73,10 +79,12 @@ public enum AnalysisValue: Equatable, Sendable, Codable {
   }
 
   public subscript(_ key: String) -> Self? {
-    if case .object(let fields) = self {
-      return fields[key]
+    switch self {
+    case .object(let fields):
+      fields[key]
+    default:
+      nil
     }
-    return nil
   }
 }
 
@@ -132,6 +140,7 @@ public struct AnalysisServerProfile: Codable, Equatable, Sendable {
         "prepare_task",
       ],
     )
+
     let c = try decoder.container(keyedBy: CodingKeys.self)
     self.init(
       id: try c.decodeIfPresent(String.self, forKey: .id) ?? "swift",
@@ -146,12 +155,14 @@ public struct AnalysisServerProfile: Codable, Equatable, Sendable {
       settings: try c.decodeIfPresent(AnalysisValue.self, forKey: .settings),
       prepareTask: try c.decodeIfPresent(ServerTask.self, forKey: .prepareTask),
     )
+
     for repository in repositories {
       let parts = repository.split(separator: "/", omittingEmptySubsequences: false)
       guard parts.count == 3 else { throw TataraError(
         .configuration,
         detail: "Analysis repositories require HOST/OWNER/REPO identities.",
       ) }
+
       _ = try RepositoryID(String(parts[1]) + "/" + String(parts[2]), host: String(parts[0]))
     }
 
@@ -183,6 +194,7 @@ public struct AnalysisServerProfile: Codable, Equatable, Sendable {
         command: try c.decode(String.self, forKey: .command),
         arguments: try c.decodeIfPresent([AnalysisValue].self, forKey: .arguments),
       )
+
       guard !command.isEmpty else { throw TataraError(.configuration, detail: "Analysis prepare_task requires a command.") }
     }
 
@@ -240,10 +252,12 @@ public struct AnalysisConfiguration: Codable, Equatable, Sendable {
       servers: try c.decodeIfPresent([AnalysisServerProfile].self, forKey: .servers) ?? [.init()],
       profile: try c.decodeIfPresent(String.self, forKey: .profile),
     )
+
     guard Set(servers.map(\.id)).count == servers.count else { throw TataraError(
       .configuration,
       detail: "Analysis profile IDs must be unique.",
     ) }
+
     if let profile, !servers.contains(where: { $0.id == profile }) {
       throw TataraError(
         .configuration,
@@ -268,16 +282,19 @@ public struct AnalysisConfiguration: Codable, Equatable, Sendable {
             .contains(where: { $0.lowercased() == repository.description.lowercased() })) &&
           (profile == nil || $0.id == profile)
       }
+
     let scoped = matching.filter { !$0.repositories.isEmpty }
     let candidates = profile == nil && !scoped.isEmpty ? scoped : matching
     guard candidates.count <= 1 else { throw TataraError(
       .configuration,
       detail: "Multiple analysis profiles match .\(ext); select analysis.profile explicitly.",
     ) }
+
     guard let selected = candidates.first else { throw TataraError(
       .configuration,
       detail: "No language-server profile is configured for .\(ext) in \(repository).",
     ) }
+
     return selected
   }
 

@@ -54,6 +54,7 @@ public struct GitHubAdapter: Sendable {
     guard user.id > 0, !user.login.isEmpty, !user.login.contains(where: \.isWhitespace) else {
       throw TataraError(.invalidResponse, detail: "Missing GitHub account identity.")
     }
+
     return (String(user.id), user.login)
   }
 
@@ -69,6 +70,7 @@ public struct GitHubAdapter: Sendable {
     guard let resolvedHost = value.url.host, host == nil || host?.lowercased() == resolvedHost.lowercased() else {
       throw TataraError(.invalidRepository, detail: "The current repository does not match --host. Pass --repo explicitly.")
     }
+
     return try RepositoryID(value.nameWithOwner, host: resolvedHost)
   }
 
@@ -85,6 +87,7 @@ public struct GitHubAdapter: Sendable {
       // gh's branch finder reports a missing PR on stderr with the generic failure exit status.
       throw TataraError(.noCurrentPullRequest)
     }
+
     let value = try decode(CurrentDTO.self, output.output)
     guard
       value.number > 0,
@@ -95,6 +98,7 @@ public struct GitHubAdapter: Sendable {
     else {
       throw TataraError(.invalidResponse, detail: "The current branch PR does not belong to the detected repository.")
     }
+
     return ForgeItem(
       id: .init(repository: repository, number: value.number),
       kind: .pullRequest,
@@ -120,6 +124,7 @@ public struct GitHubAdapter: Sendable {
     guard result.items.allSatisfy({ $0.kind == kind && $0.id.repository == repository }) else {
       throw TataraError(.invalidResponse, detail: "The cached page does not match the requested repository and item kind.")
     }
+
     return result
   }
 
@@ -141,11 +146,13 @@ public struct GitHubAdapter: Sendable {
       try await cache.write(Self.metadataNamespace(repository), key, TataraJSON.data(result))
       return result
     }
+
     let values = try await openItems(repository, kind: kind, page: page)
     let items = try await enrich(
       values.filter { kind != .issue || $0.pullRequest == nil }.map { $0.model(repository, kind) },
       repository: repository,
     )
+
     let result = ItemPage(items: items, nextPage: values.count == Self.listPageSize ? page + 1 : nil)
     try Task.checkCancellation()
     try await cache.write(Self.metadataNamespace(repository), key, TataraJSON.data(result))
@@ -174,10 +181,12 @@ public struct GitHubAdapter: Sendable {
       "-f",
       "page=\(page)",
     ])
+
     let result = try decode(ResultsDTO.self, output.output)
     guard !result.incomplete_results, result.total_count <= 1000 else {
       throw TataraError(.incompleteResponse, detail: "Refine the search to at most 1,000 complete results.")
     }
+
     for item in result.items {
       let path = item.htmlURL.path.split(separator: "/")
       guard
@@ -190,10 +199,12 @@ public struct GitHubAdapter: Sendable {
         throw TataraError(.invalidResponse, detail: "The search escaped the selected repository or item kind.")
       }
     }
+
     let value = try await ItemPage(
       items: enrich(result.items.map { $0.model(repository, kind) }, repository: repository),
       nextPage: page * 100 < result.total_count ? page + 1 : nil,
     )
+
     try Task.checkCancellation()
     try await cache.write(Self.metadataNamespace(repository), key, TataraJSON.data(value))
     return value
@@ -204,6 +215,7 @@ public struct GitHubAdapter: Sendable {
     if let data = try await cache.read(Self.metadataNamespace(repository), "labels", 300) {
       return try decode([String].self, data)
     }
+
     let values: [LabelDTO] = try await pages(repository, "labels")
     let result = values.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     try Task.checkCancellation()
@@ -216,10 +228,12 @@ public struct GitHubAdapter: Sendable {
     let repository = item.id.repository
     guard let data = try await cache.read(Self.metadataNamespace(repository), "detail:\(item.id.number)", maximumAge)
     else { return nil }
+
     let cached = try decode(ItemDetail.self, data)
     guard cached.item.id == item.id, cached.item.kind == item.kind else {
       throw TataraError(.invalidResponse, detail: "The cached review does not match the requested item.")
     }
+
     return cached
   }
 
@@ -236,6 +250,7 @@ public struct GitHubAdapter: Sendable {
       try await cache.write(Self.metadataNamespace(repository), key, TataraJSON.data(result))
       return result
     }
+
     let value: PullRequestDTO = try await get(repository, "pulls/\(number)")
     async let summary = enrich([value.model(repository)], repository: repository)
     async let files: [FileDTO] = pages(repository, "pulls/\(number)/files")
@@ -253,9 +268,11 @@ public struct GitHubAdapter: Sendable {
       status,
       comments,
     )
+
     guard changed.count == value.changedFiles else {
       throw TataraError(.incompleteResponse, detail: "GitHub returned \(changed.count) of \(value.changedFiles) changed files.")
     }
+
     let metadata = GitHubMetadata(
       baseBranch: value.base.ref,
       headBranch: value.head.label,
@@ -264,6 +281,7 @@ public struct GitHubAdapter: Sendable {
         + commitStatus.statuses.map { "\($0.context): \($0.state)" },
       reviews: reviewed.map { "@\($0.user?.login ?? "ghost"): \($0.state)" },
     )
+
     let enriched = try await summary
     guard let current = enriched.first, current.github?.headOID == value.head.sha else {
       throw TataraError(
@@ -271,6 +289,7 @@ public struct GitHubAdapter: Sendable {
         detail: "The pull request head changed while loading metadata. Refresh to load its current head.",
       )
     }
+
     let result = ItemDetail(
       item: current,
       revision: .init(mergeBase: compared.mergeBaseCommit.sha, head: value.head.sha),
@@ -278,6 +297,7 @@ public struct GitHubAdapter: Sendable {
       comments: (conversation + discussions).map(\.model),
       metadata: .github(metadata),
     )
+
     try Task.checkCancellation()
     try await cache.write(Self.metadataNamespace(repository), key, TataraJSON.data(result))
     return result
@@ -288,17 +308,21 @@ public struct GitHubAdapter: Sendable {
     guard revision.range(of: "^[a-fA-F0-9]{40,64}$", options: .regularExpression) != nil else {
       throw TataraError(.invalidResponse, detail: "Invalid Git object ID.")
     }
+
     let namespace = "snapshot-v1:\(repository):\(revision)"
     if let data = try await cache.read(namespace, path, nil) {
       return data
     }
+
     if let data = try await localGit.read(repository, revision, path) {
       try Task.checkCancellation()
       try await cache.write(namespace, path, data)
       return data
     }
+
     let escaped = path.split(separator: "/", omittingEmptySubsequences: false)
       .lazy.map { String($0).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "" }.joined(separator: "/")
+
     let result = try await runner.checked("gh", [
       "api",
       "--hostname",
@@ -309,6 +333,7 @@ public struct GitHubAdapter: Sendable {
       "Accept: application/vnd.github.raw+json",
       "repos/\(repository.slug)/contents/\(escaped)?ref=\(revision)",
     ]).output
+
     try Task.checkCancellation()
     try await cache.write(namespace, path, result)
     return result
@@ -323,6 +348,7 @@ public struct GitHubAdapter: Sendable {
     else {
       throw TataraError(.emptyReview)
     }
+
     let repository = submission.item.id.repository
     let number = submission.item.id.number
     let endpoint: String
@@ -333,6 +359,7 @@ public struct GitHubAdapter: Sendable {
         .revisionChanged,
         detail: "Reviewed head: \(submission.expectedHead ?? "unknown"). Current head: \(current.head.sha).",
       ) }
+
       if let expectedBase = submission.expectedMergeBase {
         let comparison: CompareDTO = try await get(repository, "compare/\(current.base.sha)...\(current.head.sha)")
         guard comparison.mergeBaseCommit.sha == expectedBase else { throw TataraError(
@@ -340,10 +367,12 @@ public struct GitHubAdapter: Sendable {
           detail: "Reviewed merge base: \(expectedBase). Current merge base: \(comparison.mergeBaseCommit.sha).",
         ) }
       }
+
       guard current.state == "open" else { throw TataraError(
         .unavailable,
         detail: "The pull request is closed.",
       ) }
+
       if let comment = submission.fileComment {
         guard
           submission.singleComment,
@@ -353,7 +382,9 @@ public struct GitHubAdapter: Sendable {
           comment.body.utf8.count <= 65536,
           !comment.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { throw TataraError(.invalidResponse) }
+
         endpoint = "pulls/\(number)/comments"
+
         payload = try TataraJSON.text([
           "body": comment.body,
           "path": comment.path,
@@ -367,10 +398,12 @@ public struct GitHubAdapter: Sendable {
             detail: "A single comment must contain exactly one inline comment and no review summary.",
           )
         }
+
         endpoint = "pulls/\(number)/comments"
         payload = try TataraJSON.text(SubmittedComment(comment: submission.comments[0], commit: current.head.sha))
       } else {
         endpoint = "pulls/\(number)/reviews"
+
         payload = try TataraJSON.text(ReviewPayload(
           body: submission.body,
           event: submission.event.rawValue,
@@ -383,10 +416,13 @@ public struct GitHubAdapter: Sendable {
         .unavailable,
         detail: "Issues support comments, not pull request reviews.",
       ) }
+
       endpoint = "issues/\(number)/comments"
       payload = try TataraJSON.text(CommentPayload(body: submission.body))
     }
+
     try await cache.invalidate(Self.metadataNamespace(repository))
+
     // The reviewed commit is part of the write itself. Never retry writes automatically.
     _ = try await runner.checked(
       "gh",
@@ -448,22 +484,31 @@ public struct GitHubAdapter: Sendable {
         }
       }
       """
-    let payload = try TataraJSON.text(GraphQLRequest(query: query, variables: ["owner": repository.owner, "name": repository.name]))
+
+    let payload = try TataraJSON.text(GraphQLRequest(
+      query: query,
+      variables: ["owner": repository.owner, "name": repository.name],
+    ))
+
     let output = try await runner.checked(
       "gh",
       ["api", "--hostname", repository.host, "graphql", "--input", "-"],
       input: payload,
     )
+
     let response = try decode(PullListResponse.self, output.output)
     if let errors = response.errors, !errors.isEmpty {
       throw TataraError(.invalidResponse, detail: errors.map(\.message).joined(separator: "\n"))
     }
+
     guard let page = response.data?.repository?.pullRequests else {
       throw TataraError(.incompleteResponse, detail: "GitHub did not return the pull request page.")
     }
+
     var items = [ForgeItem]()
     for value in page.nodes {
       var item = try value.model(repository)
+
       // Overflowing nested connections are completed from the full native REST record.
       if value.needsCompleteConnections {
         let full: ItemDTO = try await get(repository, "pulls/\(value.number)")
@@ -475,13 +520,16 @@ public struct GitHubAdapter: Sendable {
         else {
           throw TataraError(.revisionChanged, detail: "Pull request metadata changed while completing its connections.")
         }
+
         item.labels = complete.labels
         item.github?.assignees = complete.github?.assignees ?? []
         item.github?.requestedReviewers = complete.github?.requestedReviewers ?? []
         item.github?.requestedTeams = complete.github?.requestedTeams ?? []
       }
+
       items.append(item)
     }
+
     return ItemPage(items: items, nextPage: page.pageInfo.hasNextPage ? 2 : nil)
   }
 
@@ -489,8 +537,10 @@ public struct GitHubAdapter: Sendable {
   private func enrich(_ items: [ForgeItem], repository: RepositoryID) async throws -> [ForgeItem] {
     let pulls = items.filter { $0.kind == .pullRequest }
     guard !pulls.isEmpty else { return items }
+
     let fields = pulls.lazy.map { "p\($0.id.number): pullRequest(number: \($0.id.number)) { ...Summary }" }
       .joined(separator: "\n")
+
     let query = """
       query($owner: String!, $name: String!) {
         repository(owner: $owner, name: $name) { \(fields) }
@@ -502,21 +552,30 @@ public struct GitHubAdapter: Sendable {
         additions deletions changedFiles commits { totalCount }
       }
       """
-    let payload = try TataraJSON.text(GraphQLRequest(query: query, variables: ["owner": repository.owner, "name": repository.name]))
+
+    let payload = try TataraJSON.text(GraphQLRequest(
+      query: query,
+      variables: ["owner": repository.owner, "name": repository.name],
+    ))
+
     let output = try await runner.checked(
       "gh",
       ["api", "--hostname", repository.host, "graphql", "--input", "-"],
       input: payload,
     )
+
     let response = try decode(SummaryResponse.self, output.output)
     if let errors = response.errors, !errors.isEmpty {
       throw TataraError(.invalidResponse, detail: errors.map(\.message).joined(separator: "\n"))
     }
+
     guard let values = response.data?.repository else {
       throw TataraError(.incompleteResponse, detail: "GitHub did not return pull request metadata.")
     }
+
     return try items.map { item in
       guard item.kind == .pullRequest else { return item }
+
       guard
         let optional = values["p\(item.id.number)"],
         let summary = optional,
@@ -525,6 +584,7 @@ public struct GitHubAdapter: Sendable {
       else {
         throw TataraError(.incompleteResponse, detail: "GitHub metadata does not match pull request #\(item.id.number).")
       }
+
       // REST owns labels, assignees and requested reviewers; reject mixed update snapshots.
       if let updated = item.github?.updatedAt, updated != summary.updatedAt {
         throw TataraError(
@@ -532,6 +592,7 @@ public struct GitHubAdapter: Sendable {
           detail: "Pull request #\(item.id.number) changed while loading. Refresh to load current metadata.",
         )
       }
+
       var result = item
       result.state = summary.state == "MERGED" ? .merged : summary.state == "OPEN" ? .open : .closed
       result.isDraft = summary.isDraft
@@ -560,6 +621,7 @@ public struct GitHubAdapter: Sendable {
       "gh",
       ["api", "--hostname", repository.host, "--method", "GET", "repos/\(repository.slug)/\(endpoint)"],
     )
+
     return try decode(Value.self, result.output)
   }
 
@@ -582,6 +644,7 @@ public struct GitHubAdapter: Sendable {
         "repos/\(repository.slug)/\(endpoint)?per_page=100",
       ],
     )
+
     return try decode([Value].self, result.output)
   }
 
@@ -590,28 +653,37 @@ public struct GitHubAdapter: Sendable {
     let value: Value
     do { value = try TataraJSON.decode(type, from: data) }
     catch { throw TataraError(.invalidResponse, detail: String(describing: error)) }
+
     try Task.checkCancellation()
     return value
   }
 
 }
 
+// MARK: - RepositoryDTO
+
 @JSONDeserializable
-struct RepositoryDTO { var nameWithOwner: String
+struct RepositoryDTO {
+  var nameWithOwner: String
   @DeserializeBy(URLString()) var url: URL
 }
 
+// MARK: - CurrentDTO
+
 @JSONDeserializable
 struct CurrentDTO {
+  @JSONDeserializable
+  struct Author { let login: String }
+
   let number: Int
   let title: String
   @DeserializeBy(URLString()) let url: URL
   let author: Author
   let state: String
   let isDraft: Bool
-  @JSONDeserializable
-  struct Author { let login: String }
 }
+
+// MARK: - ResultsDTO
 
 @JSONDeserializable
 struct ResultsDTO {
@@ -619,6 +691,8 @@ struct ResultsDTO {
   let incomplete_results: Bool
   let items: [ItemDTO]
 }
+
+// MARK: - AccountDTO
 
 @JSONDeserializable
 struct AccountDTO {
@@ -652,13 +726,16 @@ struct TeamDTO { var slug: String }
 struct PullListResponse {
   @JSONDeserializable
   struct PageInfo { var hasNextPage: Bool }
+
   @JSONDeserializable
-  struct Page { var nodes: [PullSummaryDTO]
+  struct Page {
+    var nodes: [PullSummaryDTO]
     var pageInfo: PullListResponse.PageInfo
   }
 
   @JSONDeserializable
   struct Repository { var pullRequests: PullListResponse.Page }
+
   @JSONDeserializable
   struct Payload { var repository: PullListResponse.Repository? }
 
@@ -680,6 +757,7 @@ struct ListConnection<Value: JSONDeserializable> {
 struct SummaryResponse {
   @JSONDeserializable
   struct Payload { var repository: [String: PullSummaryDTO?]? }
+
   @JSONDeserializable
   struct Failure { var message: String }
 
@@ -693,8 +771,20 @@ struct SummaryResponse {
 struct PullSummaryDTO {
   @JSONDeserializable
   struct Rollup { var state: GitHubItemSummary.ChecksState }
+
   @JSONDeserializable
   struct Count { var totalCount: Int }
+
+  @JSONDeserializable
+  struct Reviewer {
+    @JSONDeserializable
+    struct Identity {
+      var login: String?
+      var slug: String?
+    }
+
+    var requestedReviewer: Identity?
+  }
 
   var number: Int
   @DeserializeBy(URLString()) var url: URL
@@ -725,26 +815,18 @@ struct PullSummaryDTO {
   let reviewRequests: ListConnection<Reviewer>?
 
   var needsCompleteConnections: Bool {
-    labels?.pageInfo.hasNextPage == true || assignees?.pageInfo.hasNextPage == true || reviewRequests?.pageInfo.hasNextPage == true
-  }
-
-  @JSONDeserializable
-  struct Reviewer {
-    @JSONDeserializable
-    struct Identity { var login: String?
-      var slug: String?
-    }
-
-    var requestedReviewer: Identity?
+    labels?.pageInfo.hasNextPage == true || assignees?.pageInfo.hasNextPage == true || reviewRequests?.pageInfo
+      .hasNextPage == true
   }
 
   func model(_ repository: RepositoryID) throws -> ForgeItem {
     guard let title, let body, let labels, let assignees, let reviewRequests else {
       throw TataraError(.incompleteResponse, detail: "Missing pull request list fields.")
     }
-    let path = self.url.path.split(separator: "/")
+
+    let path = url.path.split(separator: "/")
     guard
-      self.url.host?.lowercased() == repository.host.lowercased(),
+      url.host?.lowercased() == repository.host.lowercased(),
       path.count == 4,
       "\(path[0])/\(path[1])".lowercased() == repository.slug.lowercased(),
       path[2] == "pull",
@@ -752,39 +834,39 @@ struct PullSummaryDTO {
     else {
       throw TataraError(.invalidResponse, detail: "The pull request page escaped its repository.")
     }
+
     return ForgeItem(
       id: .init(repository: repository, number: number),
       kind: .pullRequest,
       title: title,
       author: author?.login ?? "ghost",
       body: body,
-      url: self.url,
-      state: self.state == "MERGED" ? .merged : self.state == "OPEN" ? .open : .closed,
+      url: url,
+      state: state == "MERGED" ? .merged : state == "OPEN" ? .open : .closed,
       labels: labels.nodes.map(\.name),
-      isDraft: self.isDraft,
+      isDraft: isDraft,
       github: .init(
-        createdAt: self.createdAt,
-        updatedAt: self.updatedAt,
-        closedAt: self.closedAt,
-        mergedAt: self.mergedAt,
+        createdAt: createdAt,
+        updatedAt: updatedAt,
+        closedAt: closedAt,
+        mergedAt: mergedAt,
         assignees: assignees.nodes.map(\.login),
         milestone: milestone?.title,
         requestedReviewers: reviewRequests.nodes.compactMap { $0.requestedReviewer?.login },
         requestedTeams: reviewRequests.nodes.compactMap { $0.requestedReviewer?.slug },
-        commentCount: self.totalCommentsCount,
-        reviewDecision: self.reviewDecision,
-        checksState: self.statusCheckRollup?.state,
-        headOID: self.headRefOid,
-        headBranch: self.headRefName,
-        baseBranch: self.baseRefName,
-        additions: self.additions,
-        deletions: self.deletions,
-        changedFiles: self.changedFiles,
-        commits: self.commits.totalCount,
+        commentCount: totalCommentsCount,
+        reviewDecision: reviewDecision,
+        checksState: statusCheckRollup?.state,
+        headOID: headRefOid,
+        headBranch: headRefName,
+        baseBranch: baseRefName,
+        additions: additions,
+        deletions: deletions,
+        changedFiles: changedFiles,
+        commits: commits.totalCount,
       ),
     )
   }
-
 }
 
 // MARK: - ItemDTO
@@ -849,7 +931,8 @@ struct ItemDTO {
 @JSONDeserializable
 struct PullRequestDTO {
   @JSONDeserializable
-  struct Ref { var sha: String
+  struct Ref {
+    var sha: String
     var ref: String
     var label: String
   }
@@ -930,6 +1013,7 @@ struct FileDTO {
 struct CompareDTO {
   @JSONDeserializable
   struct Commit { var sha: String }
+
   @SerializedName("merge_base_commit") var mergeBaseCommit: Commit
 }
 
@@ -980,7 +1064,8 @@ struct CommentDTO {
 // MARK: - ReviewDTO
 
 @JSONDeserializable
-struct ReviewDTO { var user: UserDTO?
+struct ReviewDTO {
+  var user: UserDTO?
   var state: String
 }
 
@@ -989,7 +1074,8 @@ struct ReviewDTO { var user: UserDTO?
 @JSONDeserializable
 struct ChecksDTO {
   @JSONDeserializable
-  struct Check { var name: String
+  struct Check {
+    var name: String
     var status: String
     var conclusion: String?
   }
@@ -1002,7 +1088,8 @@ struct ChecksDTO {
 @JSONDeserializable
 struct StatusDTO {
   @JSONDeserializable
-  struct Status { var context: String
+  struct Status {
+    var context: String
     var state: String
   }
 
@@ -1054,6 +1141,7 @@ struct CommentNodePayload {
   struct Node {
     @JSONDeserializable
     struct Ref { var id: String }
+
     @JSONDeserializable
     struct Group {
       @JSONDeserializable
@@ -1086,7 +1174,8 @@ struct CommentNodePayload {
 @JSONDeserializable
 struct ThreadPayload {
   @JSONDeserializable
-  struct PageInfo { var hasNextPage: Bool
+  struct PageInfo {
+    var hasNextPage: Bool
     var endCursor: String?
   }
 
@@ -1109,12 +1198,14 @@ struct ThreadPayload {
   }
 
   @JSONDeserializable
-  struct Connection { var nodes: [ThreadPayload.Thread]
+  struct Connection {
+    var nodes: [ThreadPayload.Thread]
     var pageInfo: ThreadPayload.PageInfo
   }
 
   @JSONDeserializable
   struct Pull { var reviewThreads: ThreadPayload.Connection }
+
   @JSONDeserializable
   struct Repository { var pullRequest: ThreadPayload.Pull? }
 
@@ -1134,6 +1225,7 @@ extension GitHubAdapter {
     guard comment.key == target.key, let nodeID = comment.nodeID else {
       throw TataraError(.invalidResponse, detail: "GitHub did not return the selected comment identity.")
     }
+
     let common = "id body updatedAt url viewerCanUpdate viewerDidAuthor viewerCanDelete viewerCanReact reactionGroups { content viewerHasReacted users { totalCount } }"
     let query = """
       query($id: ID!) {
@@ -1144,6 +1236,7 @@ extension GitHubAdapter {
         }
       }
       """
+
     let payload: CommentNodePayload = try await commentQuery(repository, query, variables: ["id": nodeID])
     guard
       let node = payload.node,
@@ -1155,6 +1248,7 @@ extension GitHubAdapter {
     else {
       throw TataraError(.invalidResponse, detail: "Comment ownership does not match the selected repository and item.")
     }
+
     comment.body = node.body
     comment.updatedAt = node.updatedAt
     comment.url = node.url
@@ -1183,20 +1277,24 @@ extension GitHubAdapter {
       .authentication,
       detail: "The active GitHub account changed. Reopen the comment before submitting.",
     ) }
+
     guard
       current.comment.body == mutation.context.comment.body,
       current.comment.updatedAt == mutation.context.comment.updatedAt
     else {
       throw TataraError(.invalidResponse, detail: "The comment changed after the preview. Reopen it before submitting.")
     }
+
     guard current.allows(mutation.operation) else { throw TataraError(
       .unavailable,
       detail: "This comment action is no longer permitted.",
     ) }
+
     if mutation.item.kind == .pullRequest {
       let pull: PullRequestDTO = try await get(repository, "pulls/\(mutation.item.id.number)")
       guard let expected = mutation.expectedHead, pull.head.sha == expected else { throw TataraError(.revisionChanged) }
     }
+
     try Task.checkCancellation()
     let comment = current.comment
     let category = comment.anchor == nil ? "issues" : "pulls"
@@ -1208,6 +1306,7 @@ extension GitHubAdapter {
          .edit:
       guard !mutation.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TataraError(.emptyReview) }
       payload["body"] = mutation.body
+
       if mutation.operation == .edit {
         method = "PATCH"
       } else if comment.anchor == nil {
@@ -1226,18 +1325,22 @@ extension GitHubAdapter {
         .invalidResponse,
         detail: "The reaction changed after the preview. Reopen the comment.",
       ) }
+
       let operation = isSelected ? "removeReaction" : "addReaction"
       let query = "mutation($id: ID!, $content: ReactionContent!) { \(operation)(input: {subjectId: $id, content: $content}) { subject { id } } }"
       try await cache.invalidate(Self.metadataNamespace(repository))
+
       let response: [String: MutationAcknowledgement] = try await commentQuery(
         repository,
         query,
         variables: ["id": node, "content": mutation.reaction.rawValue],
       )
+
       guard response[operation]?.subject?.id == node else { throw TataraError(
         .invalidResponse,
         detail: "GitHub did not acknowledge the reaction target. Refresh before attempting another write.",
       ) }
+
       return
 
     case .resolve,
@@ -1246,6 +1349,7 @@ extension GitHubAdapter {
         .invalidResponse,
         detail: "The review thread changed after the preview.",
       ) }
+
       let operation = mutation.operation == .resolve ? "resolveReviewThread" : "unresolveReviewThread"
       let query = "mutation($id: ID!) { \(operation)(input: {threadId: $id}) { thread { id } } }"
       try await cache.invalidate(Self.metadataNamespace(repository))
@@ -1254,9 +1358,12 @@ extension GitHubAdapter {
         .invalidResponse,
         detail: "GitHub did not acknowledge the review thread. Refresh before attempting another write.",
       ) }
+
       return
     }
+
     try await cache.invalidate(Self.metadataNamespace(repository))
+
     _ = try await runner.checked("gh", [
       "api",
       "--hostname",
@@ -1274,6 +1381,7 @@ extension GitHubAdapter {
   @concurrent
   private func commentThread(_ item: ForgeItem, root: String) async throws -> ReviewThread {
     let repository = item.id.repository
+
     let query = """
       query($owner: String!, $name: String!, $after: String) {
         repository(owner: $owner, name: $name) {
@@ -1286,6 +1394,7 @@ extension GitHubAdapter {
         }
       }
       """
+
     var cursor: String?
     var seen = Set<String>()
     for _ in 0 ..< 100 {
@@ -1297,6 +1406,7 @@ extension GitHubAdapter {
         .invalidResponse,
         detail: "Missing review threads.",
       ) }
+
       if let thread = page.nodes.first(where: { $0.comments.nodes.first?.id == root }) {
         return .init(
           id: thread.id,
@@ -1306,16 +1416,20 @@ extension GitHubAdapter {
           canReply: thread.viewerCanReply,
         )
       }
+
       guard page.pageInfo.hasNextPage else { throw TataraError(
         .invalidResponse,
         detail: "The selected comment no longer belongs to a review thread.",
       ) }
+
       guard let next = page.pageInfo.endCursor, seen.insert(next).inserted else { throw TataraError(
         .incompleteResponse,
         detail: "Invalid review thread pagination.",
       ) }
+
       cursor = next
     }
+
     throw TataraError(.incompleteResponse, detail: "Review thread lookup exceeds 10,000 threads.")
   }
 
@@ -1331,6 +1445,7 @@ extension GitHubAdapter {
       ["api", "--hostname", repository.host, "graphql", "--input", "-"],
       input: input,
     )
+
     let response = try decode(CommentGraphQL<Value>.self, output.output)
     guard response.errors?.isEmpty != false, let value = response.data else {
       throw TataraError(
@@ -1338,6 +1453,7 @@ extension GitHubAdapter {
         detail: response.errors?.map(\.message).joined(separator: "; ") ?? "Missing GitHub GraphQL response.",
       )
     }
+
     return value
   }
 
@@ -1354,15 +1470,20 @@ struct MutationAcknowledgement {
   var thread: Node?
 }
 
+// MARK: - GraphQLRequest
+
 @JSONSerializable
 struct GraphQLRequest {
   let query: String
   let variables: [String: String]
 }
 
+// MARK: - SubmittedComment
+
 struct SubmittedComment: JSONSerializable {
   let comment: InlineComment
   let commit: String
+
   func serialize(to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable) throws(SerializationError) {
     try comment.serialize(to: serializer, commit: commit)
   }

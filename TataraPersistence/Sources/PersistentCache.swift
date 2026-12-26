@@ -48,12 +48,14 @@ public actor PersistentCache {
   ) async throws -> PersistentCache {
     let directory = ProcessInfo.processInfo.environment["XDG_CACHE_HOME"].map { URL(fileURLWithPath: $0) }
       ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache")
+
     let location = url ?? directory.appendingPathComponent("tatara/cache.sqlite")
     try FileManager.default.createDirectory(
       at: location.deletingLastPathComponent(),
       withIntermediateDirectories: true,
       attributes: [.posixPermissions: 0o700],
     )
+
     let database = try DatabaseQueue(path: location.path)
     var migrator = DatabaseMigrator()
     migrator.registerMigration("Create cache entries") { db in
@@ -66,8 +68,10 @@ public actor PersistentCache {
           "byteCount" INTEGER NOT NULL
         ) STRICT;
         """).execute(db)
+
       try #sql("CREATE INDEX \"cacheEntries_namespace\" ON \"cacheEntries\" (\"namespace\")").execute(db)
     }
+
     try migrator.migrate(database)
     return PersistentCache(database: database, maximumBytes: maximumBytes, now: now)
   }
@@ -93,6 +97,7 @@ public actor PersistentCache {
           .where { $0.createdAt.lte(timestamp) }
           .select(\.payload).fetchOne(db)
       }
+
       return try CacheEntry.find(id).select(\.payload).fetchOne(db)
     }
   }
@@ -100,6 +105,7 @@ public actor PersistentCache {
   private func write(namespace: String, key: String, value: Data) async throws {
     try Task.checkCancellation()
     guard value.count <= maximumBytes else { return }
+
     let entry = try CacheEntry(
       id: identifier(namespace, key),
       namespace: namespace,
@@ -107,6 +113,7 @@ public actor PersistentCache {
       createdAt: now().timeIntervalSince1970,
       byteCount: value.count,
     )
+
     let limit = maximumBytes
     try await database.write { db in
       try CacheEntry.upsert { entry }.execute(db)
@@ -114,6 +121,7 @@ public actor PersistentCache {
       var retained = 0
       for (index, row) in sizes.enumerated() {
         retained += row.1
+
         if retained > limit || index >= 256 {
           try CacheEntry.find(row.0).delete().execute(db)
         }

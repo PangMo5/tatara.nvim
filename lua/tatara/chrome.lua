@@ -429,7 +429,8 @@ function M.refresh(s, bars)
           formatted = table.concat(parts, ' ')
           title = C.text('Finish review') .. ' · Comment Approve Request changes'
         end
-        local revision = side == 'RIGHT' and s.mode ~= 'list' and s.mode ~= 'filters' and s:revision().head:sub(1, 8) or ''
+        local revision = side == 'RIGHT' and s.mode ~= 'list' and s.mode ~= 'filters' and s:revision().head:sub(1, 8)
+          or ''
         header(win, title, revision, win == current, formatted)
       end
     end

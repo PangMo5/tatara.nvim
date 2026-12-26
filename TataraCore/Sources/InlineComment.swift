@@ -22,7 +22,8 @@ public struct InlineComment: Equatable, Codable, Sendable {
 
   // MARK: Public
 
-  public enum Side: String, JSONSerializable, JSONDeserializable, Codable, CaseIterable, Sendable { case left = "LEFT", right = "RIGHT" }
+  public enum Side: String, JSONSerializable, JSONDeserializable, Codable, CaseIterable,
+    Sendable { case left = "LEFT", right = "RIGHT" }
 
   public var path: String
   public var line: Int
@@ -75,10 +76,12 @@ public struct ReviewAnchorIndex: Equatable, Sendable {
       if let oldLower, let oldUpper {
         left.append(oldLower ... oldUpper)
       }
+
       if let newLower, let newUpper {
         right.append(newLower ... newUpper)
       }
     }
+
     for row in (patch ?? "").split(separator: "\n", omittingEmptySubsequences: false) {
       if row.hasPrefix("@@ ") {
         finish()
@@ -99,28 +102,34 @@ public struct ReviewAnchorIndex: Equatable, Sendable {
           before >= 0,
           after >= 0
         else { continue }
+
         old = before
         new = after
         active = true
         continue
       }
+
       guard active else { continue }
+
       if row.first == " " || row.first == "-" {
         if old > 0 {
           oldLower = oldLower ?? old
           oldUpper = old
         }
+
         if old < Int.max {
           old += 1
         } else {
           active = false
         }
       }
+
       if row.first == " " || row.first == "+" {
         if new > 0 {
           newLower = newLower ?? new
           newUpper = new
         }
+
         if new < Int.max {
           new += 1
         } else {
@@ -128,7 +137,9 @@ public struct ReviewAnchorIndex: Equatable, Sendable {
         }
       }
     }
+
     finish()
+
     /// Prefix maxima preserve containment even for overlapping or unordered hunks.
     func indexed(_ ranges: [ClosedRange<Int>]) -> [ClosedRange<Int>] {
       var maximum = 0
@@ -137,6 +148,7 @@ public struct ReviewAnchorIndex: Equatable, Sendable {
         return $0.lowerBound ... maximum
       }
     }
+
     self.left = indexed(left)
     self.right = indexed(right)
   }
@@ -160,6 +172,7 @@ public struct ReviewAnchorIndex: Equatable, Sendable {
         upper = middle
       }
     }
+
     return lower > 0 && hunks[lower - 1].upperBound >= range.upperBound
   }
 
@@ -170,7 +183,58 @@ public struct ReviewAnchorIndex: Equatable, Sendable {
 
 }
 
+// MARK: - InlineComment + JSONSerializable, JSONDeserializable
+
 extension InlineComment: JSONSerializable, JSONDeserializable {
+
+  // MARK: Public
+
+  public static func deserialize(
+    from decoder: consuming some JSONDeserializerProtocol & ~Copyable &
+      ~Escapable
+  ) throws(DeserializationError) -> Self {
+    let value = try decoder.deserialize(Record.self)
+    guard value.startSide == nil || (value.startLine != nil && value.startSide == value.side) else {
+      throw .dataCorrupted(message: "An inline comment cannot span both sides")
+    }
+
+    return Self(path: value.path, line: value.line, side: value.side, body: value.body, startLine: value.startLine)
+  }
+
+  public func serialize(
+    to serializer: consuming some JSONSerializerProtocol & ~Copyable &
+      ~Escapable
+  ) throws(SerializationError) {
+    try serialize(to: serializer, commit: nil)
+  }
+
+  // MARK: Package
+
+  package func serialize(
+    to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable,
+    commit: String?,
+  ) throws(SerializationError) {
+    var fields = try serializer.beginDictionary()
+    try fields.serialize(key: "path", value: path)
+    try fields.serialize(key: "line", value: line)
+    try fields.serialize(key: "side", value: side)
+    try fields.serialize(key: "body", value: body)
+
+    if let startLine {
+      guard startSide == side else { throw .invalidValue("An inline comment cannot span both sides") }
+      try fields.serialize(key: "start_line", value: startLine)
+      try fields.serialize(key: "start_side", value: side)
+    }
+
+    if let commit {
+      try fields.serialize(key: "commit_id", value: commit)
+    }
+
+    try fields.finish()
+  }
+
+  // MARK: Internal
+
   @JSONDeserializable
   struct Record {
     let path: String
@@ -181,30 +245,4 @@ extension InlineComment: JSONSerializable, JSONDeserializable {
     @SerializedName("start_side") let startSide: InlineComment.Side?
   }
 
-  public static func deserialize(from decoder: consuming some JSONDeserializerProtocol & ~Copyable & ~Escapable) throws(DeserializationError) -> Self {
-    let value = try decoder.deserialize(Record.self)
-    guard value.startSide == nil || (value.startLine != nil && value.startSide == value.side) else {
-      throw .dataCorrupted(message: "An inline comment cannot span both sides")
-    }
-    return Self(path: value.path, line: value.line, side: value.side, body: value.body, startLine: value.startLine)
-  }
-
-  public func serialize(to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable) throws(SerializationError) {
-    try serialize(to: serializer, commit: nil)
-  }
-
-  package func serialize(to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable, commit: String?) throws(SerializationError) {
-    var fields = try serializer.beginDictionary()
-    try fields.serialize(key: "path", value: path)
-    try fields.serialize(key: "line", value: line)
-    try fields.serialize(key: "side", value: side)
-    try fields.serialize(key: "body", value: body)
-    if let startLine {
-      guard startSide == side else { throw .invalidValue("An inline comment cannot span both sides") }
-      try fields.serialize(key: "start_line", value: startLine)
-      try fields.serialize(key: "start_side", value: side)
-    }
-    if let commit { try fields.serialize(key: "commit_id", value: commit) }
-    try fields.finish()
-  }
 }

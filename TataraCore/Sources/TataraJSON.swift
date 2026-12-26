@@ -5,14 +5,16 @@ import Foundation
 import Serialization
 import SerializationJSON
 
+// MARK: - TataraJSON
+
 /// JSON for forge responses, caches and editor traffic. Persistent content keys use
 /// their existing canonical encoding so upgrades can still find previous reviews.
 package enum TataraJSON {
-  package static func data<T: JSONSerializable>(_ value: T) throws(SerializationError) -> Data {
+  package static func data(_ value: some JSONSerializable) throws(SerializationError) -> Data {
     try JSONSerializer().serialize(value) { span in span.withUnsafeBytes { Data($0) } }
   }
 
-  package static func text<T: JSONSerializable>(_ value: T) throws(SerializationError) -> String {
+  package static func text(_ value: some JSONSerializable) throws(SerializationError) -> String {
     try JSONSerializer().serialize(value) { span in span.withUnsafeBytes { String(decoding: $0, as: UTF8.self) } }
   }
 
@@ -25,12 +27,14 @@ package enum TataraJSON {
   }
 }
 
+// MARK: - URLString
+
 package struct URLString: JSONSerializationStrategy, JSONDeserializationStrategy {
-  package init() {}
+  package init() { }
 
   package func serialize(
     _ value: borrowing URL,
-    to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable
+    to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable,
   ) throws(SerializationError) {
     try serializer.serialize(value.absoluteString)
   }
@@ -41,32 +45,48 @@ package struct URLString: JSONSerializationStrategy, JSONDeserializationStrategy
     guard let url = try URL(string: deserializer.deserialize(String.self)) else {
       throw .dataCorrupted(message: "Invalid URL")
     }
+
     return url
   }
 }
 
+// MARK: - OptionalURLString
+
 package struct OptionalURLString: JSONSerializationStrategy, JSONDeserializationStrategy {
-  package init() {}
+
+  // MARK: Lifecycle
+
+  package init() { }
+
+  // MARK: Package
 
   package func serialize(
     _ value: borrowing URL?,
-    to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable
+    to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable,
   ) throws(SerializationError) {
+    // The Swift ownership operator must apply to the optional binding.
+    // swiftformat:disable:next redundantParens
     try serializer.serialize((copy value)?.absoluteString)
   }
 
   package func deserialize(
     from deserializer: consuming some JSONDeserializerProtocol & ~Copyable & ~Escapable
   ) throws(DeserializationError) -> URL? {
-    if try deserializer.deserializeNil() { return nil }
+    if try deserializer.deserializeNil() {
+      return nil
+    }
+
     return try URLString().deserialize(from: deserializer)
   }
+
 }
+
+// MARK: - ReviewMarks
 
 struct ReviewMarks: JSONSerializationStrategy, JSONDeserializationStrategy {
   func serialize(
     _ value: borrowing Set<String>,
-    to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable
+    to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable,
   ) throws(SerializationError) {
     try serializer.serialize(value.sorted())
   }

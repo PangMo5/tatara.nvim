@@ -74,6 +74,7 @@ public struct DiffSpan: Equatable, Codable, Sendable {
   public var bold: Bool
   public var side: InlineComment.Side?
   public var role: DiffRole?
+
   /// Difftastic's syntax category for a changed token; retain unknown future categories verbatim.
   public var highlight: String?
   public var commentKey: String?

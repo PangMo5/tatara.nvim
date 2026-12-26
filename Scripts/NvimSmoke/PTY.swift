@@ -52,12 +52,15 @@ final class PTY: TerminalDelegate {
     let screenshotStyle = try ScreenshotStyle.load()
     let screenshotFont = try screenshotStyle.font()
     let cellWidth = ("M" as NSString).size(withAttributes: [.font: screenshotFont]).width
+
     let cellHeight = ceil(screenshotFont.ascender - screenshotFont.descender + screenshotFont.leading) + screenshotStyle
       .extraLineHeight
+
     terminal.updatePixelGeometry(
       cellWidth: Int(ceil(cellWidth * screenshotStyle.scale)),
       cellHeight: Int(ceil(cellHeight * screenshotStyle.scale)),
     )
+
     let flags = fcntl(master, F_GETFL)
     _ = fcntl(master, F_SETFL, flags | O_NONBLOCK)
     let input = FileHandle(fileDescriptor: slave, closeOnDealloc: true)
@@ -67,19 +70,24 @@ final class PTY: TerminalDelegate {
     process.standardOutput = input
     process.standardError = input
     var env = ProcessInfo.processInfo.environment
+
     // Isolating Tatara's XDG state must not relocate mise's installed tools or cache.
     env["MISE_DATA_DIR"] = env["MISE_DATA_DIR"] ??
       (env["XDG_DATA_HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
         ".local/share"
       ).path) + "/mise"
+
     env["MISE_CACHE_DIR"] = env["MISE_CACHE_DIR"] ??
       (env["XDG_CACHE_HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache").path) + "/mise"
+
     env["MISE_STATE_DIR"] = env["MISE_STATE_DIR"] ??
       (env["XDG_STATE_HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
         ".local/state"
       ).path) + "/mise"
+
     env["MISE_CONFIG_DIR"] = env["MISE_CONFIG_DIR"] ??
       (env["XDG_CONFIG_HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config").path) + "/mise"
+
     env["TERM"] = "xterm-256color"
     env["COLORTERM"] = "truecolor"
     env["NO_COLOR"] = nil
@@ -92,12 +100,12 @@ final class PTY: TerminalDelegate {
 
   // MARK: Internal
 
-  private(set) var raw = Data()
+  private(set) var raw: Data = Data()
   private(set) var columns: Int
   private(set) var rows: Int
   let artifacts: URL
   var onCompletedFrame: ((TimeInterval) -> Void)?
-  private(set) var lastReplayInputTimes = [TimeInterval]()
+  private(set) var lastReplayInputTimes: [TimeInterval] = []
 
   private(set) var isCursorVisible = true
 
@@ -118,12 +126,15 @@ final class PTY: TerminalDelegate {
     if status.contains("· Pull requests") || status.contains("· Issues") {
       return 1
     }
+
     if status.contains("· Files") {
       return 2
     }
+
     if ["Overview", "Diff", "Discussion", "Checks"].contains(where: { status.contains("· " + $0) }) {
       return 3
     }
+
     return nil
   }
 
@@ -149,6 +160,7 @@ final class PTY: TerminalDelegate {
       match.range(at: 1),
       in: text,
     ) else { return nil }
+
     return Int(text[range])
   }
 
@@ -165,21 +177,25 @@ final class PTY: TerminalDelegate {
       try wait("Normal · Pull requests")
       return
     }
+
     if pane == 2, selecting {
       if keyboardPane == 3 {
         key("\t")
         try waitUntil("selection pane") { self.keyboardPane == 1 }
       }
+
       key("\r")
       try wait("Normal · Files")
       return
     }
+
     for _ in 0 ..< 3 {
       guard keyboardPane != pane else { return }
       let previous = keyboardPane
       key("\t")
       try waitUntil("Tab focus change") { self.keyboardPane != previous }
     }
+
     try expect(keyboardPane == pane, "Tab could not focus pane \(pane).")
   }
 
@@ -195,6 +211,7 @@ final class PTY: TerminalDelegate {
     for row in 0 ..< rows where line(row).prefix(sidebarWidth).contains("Files ·") {
       return terminal.getCharData(col: 2, row: row + index + 1)?.attribute.bg == .trueColor(red: 0x37, green: 0x38, blue: 0x48)
     }
+
     return false
   }
 
@@ -207,13 +224,16 @@ final class PTY: TerminalDelegate {
         let range = Range(match.range(at: 1), in: value),
         let number = Int(value[range])
       else { return nil }
+
       return number - 1
     }
+
     guard let heading = (0 ..< rows).first(where: { line($0).prefix(sidebarWidth).contains("Files ·") }) else { return nil }
     let expression = try! NSRegularExpression(pattern: #"File(\d+)\.swift"#)
     for row in (heading + 1) ..< rows {
       guard terminal.getCharData(col: 2, row: row)?.attribute.bg == .trueColor(red: 0x37, green: 0x38, blue: 0x48)
       else { continue }
+
       let value = String(line(row).prefix(sidebarWidth))
       if
         let match = expression.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
@@ -222,6 +242,7 @@ final class PTY: TerminalDelegate {
         return Int(value[range])
       }
     }
+
     return nil
   }
 
@@ -243,6 +264,7 @@ final class PTY: TerminalDelegate {
         let range = Range(match.range(at: 1), in: value),
         let number = Int(value[range])
       else { return nil }
+
       return files ? number : number - 1
     }
   }
@@ -266,6 +288,7 @@ final class PTY: TerminalDelegate {
     let result = Mutex((lastSent: 0.0, failed: false, times: [TimeInterval]()))
     let group = DispatchGroup()
     let queue = DispatchQueue(label: "tatara-smoke.input", qos: .userInitiated)
+
     // Input cadence must not wait for a rendered frame or for emulator parsing.
     queue.async(group: group) {
       for (index, payload) in payloads.enumerated() {
@@ -275,14 +298,17 @@ final class PTY: TerminalDelegate {
           $0.failed = $0.failed || sent != payload.count
           $0.times.append(time)
         }
+
         if index + 1 < payloads.count {
           Thread.sleep(forTimeInterval: interval)
         }
       }
     }
+
     while group.wait(timeout: .now()) == .timedOut {
       read(for: 0.005)
     }
+
     let receipt = result.withLock { $0 }
     try expect(!receipt.failed, "Timed keyboard replay failed to write input.")
     lastReplayInputTimes = receipt.times
@@ -316,11 +342,14 @@ final class PTY: TerminalDelegate {
       if let inputError {
         throw SmokeError(inputError)
       }
+
       readOnce()
+
       if !isSynchronizedOutput, condition() {
         return
       }
     } while process.isRunning && ProcessInfo.processInfo.systemUptime < deadline
+
     try snapshot("failure")
     throw SmokeError("Timed out waiting for \(label). See \(artifacts.path)/failure.txt")
   }
@@ -354,6 +383,7 @@ final class PTY: TerminalDelegate {
         return
       }
     }
+
     throw SmokeError("Visible control not found: \(label)")
   }
 
@@ -371,6 +401,7 @@ final class PTY: TerminalDelegate {
         }
       }
     }
+
     return false
   }
 
@@ -398,6 +429,7 @@ final class PTY: TerminalDelegate {
         }
       }
     }
+
     return false
   }
 
@@ -407,6 +439,7 @@ final class PTY: TerminalDelegate {
       guard let range = text.range(of: token) else { continue }
       let column = text.distance(from: text.startIndex, to: range.lowerBound)
       guard let cell = terminal.getCharData(col: column, row: row) else { continue }
+
       if
         cell.attribute.fg == .ansi256(code: color),
         cell.attribute.style.contains(.bold) == bold,
@@ -415,6 +448,7 @@ final class PTY: TerminalDelegate {
         return true
       }
     }
+
     return false
   }
 
@@ -429,6 +463,7 @@ final class PTY: TerminalDelegate {
       let match = expression.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
       let range = Range(match.range(at: 1), in: value)
     else { return nil }
+
     return Int(value[range])
   }
 
@@ -461,18 +496,22 @@ final class PTY: TerminalDelegate {
       ),
       let context = NSGraphicsContext(bitmapImageRep: bitmap)
     else { throw SmokeError("Could not create terminal preview bitmap.") }
+
     func color(_ value: Attribute.Color, background: Bool = false) throws -> NSColor {
       try style.color(value, terminal: terminal, background: background)
     }
+
     NSGraphicsContext.saveGraphicsState()
     defer { NSGraphicsContext.restoreGraphicsState() }
     NSGraphicsContext.current = context
     context.cgContext.scaleBy(x: style.scale, y: style.scale)
     try color(terminal.getCharData(col: 0, row: 0)?.attribute.bg ?? .defaultColor, background: true).setFill()
     NSRect(x: 0, y: 0, width: width, height: height).fill()
+
     for row in 0 ..< rows {
       context.cgContext.setAlpha(1)
       context.cgContext.setShouldAntialias(false)
+
       for column in 0 ..< columns {
         guard let cell = terminal.getCharData(col: column, row: row) else { continue }
         let x = padding + Double(column) * cellWidth
@@ -481,6 +520,7 @@ final class PTY: TerminalDelegate {
         try color(inverted ? cell.attribute.fg : cell.attribute.bg, background: !inverted).setFill()
         NSRect(x: x, y: y, width: cellWidth, height: cellHeight).fill()
       }
+
       context.cgContext.setShouldAntialias(true)
       var column = 0
       while column < columns {
@@ -491,9 +531,11 @@ final class PTY: TerminalDelegate {
         else { column += 1
           continue
         }
+
         let start = column
         let attribute = cell.attribute
         context.cgContext.setAlpha(attribute.style.contains(.dim) ? 0.5 : 1)
+
         if ScreenshotCellGraphic.characters.contains(cell.getCharacter()) {
           ScreenshotCellGraphic.draw(
             cell.getCharacter(),
@@ -510,10 +552,13 @@ final class PTY: TerminalDelegate {
               background: attribute.style.contains(.inverse),
             ),
           )
+
           column += 1
           continue
         }
+
         var text = ""
+
         // Shape equal-style runs together so contextual alternates and ligatures retain their neighbors.
         while
           column < columns,
@@ -524,8 +569,10 @@ final class PTY: TerminalDelegate {
           if next.width > 0 {
             text.append(next.getCharacter())
           }
+
           column += max(1, Int(next.width))
         }
+
         let font = try style.font(bold: attribute.style.contains(.bold), italic: attribute.style.contains(.italic))
         var attributes: [NSAttributedString.Key: Any] = try [
           .font: font,
@@ -534,13 +581,17 @@ final class PTY: TerminalDelegate {
             background: attribute.style.contains(.inverse),
           ),
         ]
+
         if attribute.style.contains(.underline) {
           attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
         }
+
         if attribute.style.contains(.crossedOut) {
           attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
         }
+
         context.cgContext.setAlpha(attribute.style.contains(.dim) ? 0.5 : 1)
+
         text.draw(
           at: NSPoint(
             x: padding + Double(start) * cellWidth,
@@ -551,8 +602,10 @@ final class PTY: TerminalDelegate {
         )
       }
     }
+
     guard let data = bitmap.representation(using: .png, properties: [:])
     else { throw SmokeError("Could not encode terminal preview.") }
+
     try data.write(to: artifacts.appendingPathComponent(name + ".png"))
     try snapshot(name)
   }
@@ -560,6 +613,7 @@ final class PTY: TerminalDelegate {
   func verifyScreenshotBorders(_ name: String) throws {
     guard let bitmap = NSBitmapImageRep(data: try Data(contentsOf: artifacts.appendingPathComponent(name + ".png")))
     else { throw SmokeError("Could not load screenshot for border validation.") }
+
     try ScreenshotStyle.load().verifyBorders(in: bitmap, text: text)
   }
 
@@ -567,14 +621,17 @@ final class PTY: TerminalDelegate {
     try waitUntil("clean exit", timeout: 10) { !self.process.isRunning }
     try expect(process.terminationStatus == 0, "Application exited with status \(process.terminationStatus)")
     try expect(raw.contains(Data("\u{1B}[?1049l".utf8)), "Alternate screen was not restored.")
+
     if recordPreview {
       try expect(!previewLimitExceeded, "Preview exceeded the 5000-frame or 32 MiB text limit.")
+
       let recording: [String: Any] = [
         "format": "tatara-terminal-text-preview-v1",
         "performance_measurement": false,
         "description": "Actual completed terminal-cell text; styling is omitted. Recording overhead is included.",
         "frames": previewFrames,
       ]
+
       try JSONSerialization.data(withJSONObject: recording, options: [.sortedKeys])
         .write(to: artifacts.appendingPathComponent("preview.json"), options: .atomic)
     }
@@ -585,14 +642,18 @@ final class PTY: TerminalDelegate {
       _ = kill(pid, SIGINT)
       read(for: 0.3)
     }
+
     if process.isRunning {
       process.terminate()
       read(for: 0.3)
     }
+
     if process.isRunning {
       _ = kill(pid, SIGKILL)
     }
+
     process.waitUntilExit()
+
     if master >= 0 {
       _ = Darwin.close(master)
       master = -1
@@ -602,12 +663,12 @@ final class PTY: TerminalDelegate {
   // MARK: Private
 
   private var master: Int32 = -1
-  private let process = Process()
+  private let process: Process = Process()
   private var terminal: Terminal!
   private var isSynchronizedOutput = false
   private var synchronizationPrefix = 0
   private let recordPreview: Bool
-  private var previewFrames = [[String: Any]]()
+  private var previewFrames: [[String: Any]] = []
   private var previewTextBytes = 0
   private var previewLimitExceeded = false
   private var inputError: String?
@@ -623,9 +684,11 @@ final class PTY: TerminalDelegate {
           offset += count
           continue
         }
+
         if count < 0, errno == EINTR {
           continue
         }
+
         if
           count < 0,
           errno == EAGAIN || errno == EWOULDBLOCK,
@@ -637,8 +700,10 @@ final class PTY: TerminalDelegate {
             // The child can redraw before reading the rest of a paste. Drain both PTY directions.
             readOnce()
           }
+
           continue
         }
+
         inputError = "PTY input stopped after \(offset)/\(buffer.count) bytes (errno \(errno))."
         return
       }
@@ -667,16 +732,20 @@ final class PTY: TerminalDelegate {
         if byte == 104 {
           isSynchronizedOutput = true
         }
+
         if byte == 108 {
           isSynchronizedOutput = false
+
           if onCompletedFrame != nil || recordPreview {
             terminal.feed(buffer: bytes[segmentStart ... index])
             segmentStart = index + 1
             let completedAt = ProcessInfo.processInfo.systemUptime
             onCompletedFrame?(completedAt)
+
             if recordPreview, !previewLimitExceeded {
               let frameText = text
               previewTextBytes += frameText.utf8.count
+
               if previewFrames.count >= 5000 || previewTextBytes > 32 * 1024 * 1024 {
                 previewLimitExceeded = true
               } else {
@@ -692,6 +761,7 @@ final class PTY: TerminalDelegate {
             }
           }
         }
+
         synchronizationPrefix = byte == 27 ? 1 : 0
       } else if byte == prefix[synchronizationPrefix] {
         synchronizationPrefix += 1
@@ -699,7 +769,9 @@ final class PTY: TerminalDelegate {
         synchronizationPrefix = byte == 27 ? 1 : 0
       }
     }
+
     raw.append(contentsOf: bytes)
+
     if segmentStart < bytes.endIndex {
       terminal.feed(buffer: bytes[segmentStart...])
     }

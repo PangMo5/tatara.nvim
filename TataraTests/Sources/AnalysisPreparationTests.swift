@@ -15,6 +15,7 @@ struct AnalysisPreparationTests {
     let f = try await fixture()
     defer { try? FileManager.default.removeItem(at: f.root) }
     try plan(f, inputs: [".inputs"], argv: ["/usr/bin/touch", "{workspace}/.prepared"])
+
     try await AnalysisPreparation.run(
       planURL: f.plan,
       source: f.source,
@@ -22,14 +23,17 @@ struct AnalysisPreparationTests {
       repository: "github.com/owner/repo",
       revision: f.revision,
     )
+
     #expect(try String(contentsOf: f.workspace.appendingPathComponent(".inputs/data"), encoding: .utf8) == "build input")
     #expect(FileManager.default.fileExists(atPath: f.workspace.appendingPathComponent(".prepared").path))
     #expect(!FileManager.default.fileExists(atPath: f.source.appendingPathComponent(".prepared").path))
     #expect(try String(contentsOf: f.source.appendingPathComponent("Source.swift"), encoding: .utf8) == "original\n")
+
     let status = try await CommandRunner.live.checked(
       "git",
       ["-C", f.workspace.path, "status", "--porcelain", "--untracked-files=no"],
     )
+
     #expect(status.output.isEmpty)
   }
 
@@ -38,6 +42,7 @@ struct AnalysisPreparationTests {
     let f = try await fixture()
     defer { try? FileManager.default.removeItem(at: f.root) }
     try plan(f, inputs: [input], argv: ["/usr/bin/touch", "{workspace}/.prepared"])
+
     await #expect(throws: TataraError.self) {
       try await AnalysisPreparation.run(
         planURL: f.plan,
@@ -47,6 +52,7 @@ struct AnalysisPreparationTests {
         revision: f.revision,
       )
     }
+
     #expect(!FileManager.default.fileExists(atPath: f.workspace.appendingPathComponent(".prepared").path))
   }
 
@@ -55,6 +61,7 @@ struct AnalysisPreparationTests {
     let f = try await fixture()
     defer { try? FileManager.default.removeItem(at: f.root) }
     try plan(f, inputs: [".inputs"], argv: ["/bin/cp", "{workspace}/.inputs/data", "{workspace}/Source.swift"])
+
     await #expect(throws: TataraError.self) {
       try await AnalysisPreparation.run(
         planURL: f.plan,
@@ -64,6 +71,7 @@ struct AnalysisPreparationTests {
         revision: f.revision,
       )
     }
+
     #expect(try String(contentsOf: f.workspace.appendingPathComponent("Source.swift"), encoding: .utf8) == "build input")
     #expect(try String(contentsOf: f.source.appendingPathComponent("Source.swift"), encoding: .utf8) == "original\n")
   }
@@ -75,6 +83,7 @@ struct AnalysisPreparationTests {
     try plan(f, inputs: [], argv: ["/usr/bin/touch", "{workspace}/.prepared"])
     let unsafe = f.workspace.appendingPathComponent("plan.json")
     try FileManager.default.copyItem(at: f.plan, to: unsafe)
+
     await #expect(throws: TataraError.self) {
       try await AnalysisPreparation.run(
         planURL: unsafe,
@@ -100,6 +109,7 @@ struct AnalysisPreparationTests {
       line: 1,
       column: 0,
     )
+
     let configuration = AnalysisConfiguration(repositoryDirectory: f.source.path)
     let profile = AnalysisServerProfile(setupInputs: [f.plan.path], requiresBuildSettings: false)
     let first = try await AnalysisWorkspace.prepare(
@@ -109,7 +119,9 @@ struct AnalysisPreparationTests {
       scope: "fixture",
       cacheDirectory: f.root.appendingPathComponent("cache"),
     )
+
     try "second".write(to: f.plan, atomically: true, encoding: .utf8)
+
     let second = try await AnalysisWorkspace.prepare(
       context: context,
       configuration: configuration,
@@ -117,6 +129,7 @@ struct AnalysisPreparationTests {
       scope: "fixture",
       cacheDirectory: f.root.appendingPathComponent("cache"),
     )
+
     #expect(first.directory != second.directory)
   }
 
@@ -127,8 +140,10 @@ struct AnalysisPreparationTests {
     var configuration = AnalysisConfiguration(servers: [base, project])
     #expect(try configuration.server(repository: RepositoryID("owner/repo", host: "github.example.com"), path: "A.swift")
       .id == "project")
+
     #expect(try configuration.server(repository: RepositoryID("owner/repo"), path: "A.swift").id == "swift")
     configuration.profile = "swift"
+
     #expect(try configuration.server(repository: RepositoryID("owner/repo", host: "github.example.com"), path: "A.swift")
       .id == "swift")
   }
@@ -161,11 +176,14 @@ struct AnalysisPreparationTests {
     ] {
       _ = try await runner.checked("git", ["-C", source.path] + args)
     }
+
     let revision = try await runner.checked("git", ["-C", source.path, "rev-parse", "HEAD"]).text
       .trimmingCharacters(in: .whitespacesAndNewlines)
+
     _ = try await runner.checked("git", ["-C", source.path, "worktree", "add", "--detach", workspace.path, revision])
     try FileManager.default.createDirectory(at: source.appendingPathComponent(".inputs"), withIntermediateDirectories: true)
     try "build input".write(to: source.appendingPathComponent(".inputs/data"), atomically: true, encoding: .utf8)
+
     return .init(
       root: root,
       source: source,
@@ -181,6 +199,7 @@ struct AnalysisPreparationTests {
       "commands": [["argv": argv]],
       "environment": ["SDKROOT": NSNull()],
     ]]]
+
     try JSONSerialization.data(withJSONObject: value).write(to: fixture.plan)
   }
 

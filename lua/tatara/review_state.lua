@@ -414,8 +414,12 @@ return function(Session)
             .. item.drafts,
           kind = 'tatara.forget_review',
         }, function(action)
-          if action == t('Delete') and version == self.file_generation and api.nvim_get_current_buf() == buf
-            and rows[api.nvim_win_get_cursor(0)[1]] == item then
+          if
+            action == t('Delete')
+            and version == self.file_generation
+            and api.nvim_get_current_buf() == buf
+            and rows[api.nvim_win_get_cursor(0)[1]] == item
+          then
             self:call('review.forget', { id = item.id, updatedAt = item.updatedAt }, function(state)
               self:apply_review_state(state)
               if

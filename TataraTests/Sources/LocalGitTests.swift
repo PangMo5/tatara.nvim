@@ -22,13 +22,16 @@ struct LocalGitTests {
     ] {
       _ = try await runner.checked("git", ["-C", directory.path] + args)
     }
+
     let path = "odd \n name:한글.bin"
     let original = Data([0, 255, 10, 13, 65, 0])
     try original.write(to: directory.appendingPathComponent(path))
     _ = try await runner.checked("git", ["-C", directory.path, "add", "--", path])
     _ = try await runner.checked("git", ["-C", directory.path, "commit", "--quiet", "-m", "fixture"])
+
     let revision = try await runner.checked("git", ["-C", directory.path, "rev-parse", "HEAD"]).text
       .trimmingCharacters(in: .whitespacesAndNewlines)
+
     try Data("uncommitted replacement".utf8).write(to: directory.appendingPathComponent(path))
     let repository = try RepositoryID("owner/repo")
     let outside = try await LocalGitReader.discover(repository: repository, directory: directory.deletingLastPathComponent().path)
@@ -51,10 +54,12 @@ struct LocalGitTests {
     let repository = try RepositoryID("owner/repo")
     let revision = String(repeating: "a", count: 40)
     let bytes = Data([0, 255, 1])
+
     let runner = CommandRunner { _, _, _ in
       Issue.record("A local blob must not start a GitHub request.")
       return CommandResult()
     }
+
     let adapter = GitHubAdapter(runner: runner, localGit: .init { _, _, _ in bytes })
     #expect(try await adapter.content(repository, revision, "renamed.bin") == bytes)
     let failure = TataraError(.commandFailed, detail: "Local object read failed")

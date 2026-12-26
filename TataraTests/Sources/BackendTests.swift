@@ -25,9 +25,13 @@ struct BackendTests {
       #expect(try String(contentsOfFile: base, encoding: .utf8) == result["before"]?.string)
       #expect(result["initial"]?["line"]?.integer == 5)
       #expect(result["initial"]?["side"]?.string == "RIGHT")
+
       #expect(!FileManager.default
-        .fileExists(atPath: URL(fileURLWithPath: head).deletingLastPathComponent().deletingLastPathComponent()
-          .appendingPathComponent("buildServer.json").path))
+        .fileExists(
+          atPath: URL(fileURLWithPath: head).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("buildServer.json").path
+        ))
+
       await backend.close()
     } catch { await backend.close()
       throw error
@@ -57,22 +61,27 @@ struct BackendTests {
         "file",
         params(detail, extra: ["path": .string("Sources/ReviewQueue.swift"), "checkout": .bool(false)]),
       )
+
       #expect(result["workspace"] == .null)
       let checked = try await backend.call("open.check", params(detail))
       #expect(checked["changed"] == .bool(false))
       let draft = try await backend.call("draft.add", params(detail, extra: ["comment": try comment()]))
       #expect(draft.array?.count == 1)
+
       let invalid = try RPCValue.encode(InlineComment(
         path: "Sources/ReviewQueue.swift",
         line: 500,
         side: .right,
         body: "Invalid",
       ))
+
       await #expect(throws: TataraError.self) { try await backend.call("draft.add", params(detail, extra: ["comment": invalid])) }
+
       await #expect(throws: TataraError.self) { try await backend.call(
         "draft.list",
         .object(["number": .number(42), "head": .string("stale")]),
       ) }
+
       await backend.close()
     } catch { await backend.close()
       throw error
@@ -89,6 +98,7 @@ struct BackendTests {
         "checkout": .bool(false),
         "reveal": .object(["line": .number(1), "side": .string("RIGHT")]),
       ]))
+
       #expect(rendered["workspace"] == .null)
       #expect(rendered["baseWorkspace"] == .null)
       let diff = try #require(rendered["diff"]).decode(ReviewDiff.self)
@@ -118,6 +128,7 @@ struct BackendTests {
         "write.confirm",
         params(detail, extra: ["preview": .string(token)]),
       ) }
+
       let retained = try await backend.call("draft.list", params(detail))
       #expect(retained.array?.count == 1)
       await backend.close()
@@ -134,15 +145,18 @@ struct BackendTests {
         "review.preview",
         params(detail, extra: ["single": .bool(true), "comment": try comment()]),
       )
+
       let token = try #require(preview["id"]?.string)
       do {
         _ = try await backend.call("write.confirm", params(detail, extra: ["preview": .string(token)]))
         Issue.record("The demo must never perform a remote write.")
       } catch let error as TataraError { #expect(error.code == .unavailable) }
+
       do {
         _ = try await backend.call("write.confirm", params(detail, extra: ["preview": .string(token)]))
         Issue.record("An already consumed preview was accepted.")
       } catch let error as TataraError { #expect(error.code == .revisionChanged) }
+
       await backend.close()
     } catch { await backend.close()
       throw error
@@ -155,16 +169,19 @@ struct BackendTests {
     do {
       let file = try await backend.call("file", params(detail, extra: ["path": .string("Sources/ReviewQueue.swift")]))
       let path = try #require(file["workspace"]?["path"]?.string)
+
       let preview = try await backend.call(
         "review.preview",
         params(detail, extra: ["single": .bool(true), "comment": try comment()]),
       )
+
       try "Modified managed source\n".write(toFile: path, atomically: true, encoding: .utf8)
       let token = try #require(preview["id"]?.string)
       do {
         _ = try await backend.call("write.confirm", params(detail, extra: ["preview": .string(token)]))
         Issue.record("A changed source checkout was accepted.")
       } catch let error as TataraError { #expect(error.code == .revisionChanged) }
+
       #expect(try String(contentsOfFile: path, encoding: .utf8) == "Modified managed source\n")
       await backend.close()
     } catch { await backend.close()
@@ -183,6 +200,7 @@ struct BackendTests {
         #expect(try await backend.call("write.dismiss", owner) == .bool(true))
         await #expect(throws: TataraError.self) { try await backend.call("write.confirm", owner) }
       }
+
       await backend.close()
     } catch { await backend.close()
       throw error
@@ -195,12 +213,14 @@ struct BackendTests {
     do {
       let added = try await backend.call("draft.add", params(detail, extra: ["comment": try comment()]))
       let id = try #require(added.array?.first?["id"]?.string)
+
       let changed = try RPCValue.encode(InlineComment(
         path: "Sources/ReviewQueue.swift",
         line: 5,
         side: .right,
         body: "Edited body",
       ))
+
       let edited = try await backend.call("draft.update", params(detail, extra: ["id": .string(id), "comment": changed]))
       #expect(edited.array?.first?["id"]?.string == id)
       #expect(edited.array?.first?["body"]?.string == "Edited body")
@@ -210,10 +230,12 @@ struct BackendTests {
       #expect(restored["drafts"]?.array?.first?["id"]?.string == id)
       let remaining = try await backend.call("draft.remove", params(detail, extra: ["id": .string(id)]))
       #expect(remaining.array?.isEmpty == true)
+
       await #expect(throws: TataraError.self) { try await backend.call(
         "draft.update",
         params(detail, extra: ["id": .string(id), "comment": changed]),
       ) }
+
       await backend.close()
     } catch { await backend.close()
       throw error
@@ -228,12 +250,15 @@ struct BackendTests {
       let context = try await backend.call("comment.context", params(detail, extra: ["key": .string(key)]))
       #expect(context["actions"]?.array?.contains(.string("react")) == true)
       #expect(context["actions"]?.array?.contains(.string("unresolve")) == false)
+
       let preview = try await backend.call(
         "comment.preview",
         params(detail, extra: ["key": .string(key), "operation": .string("react"), "reaction": .string("HEART")]),
       )
+
       #expect(preview["preview"]?["reaction"]?.string == "HEART")
       #expect(preview["preview"]?["removesReaction"]?.boolean == true)
+
       await #expect(throws: TataraError.self) { try await backend.call(
         "comment.preview",
         params(
@@ -241,6 +266,7 @@ struct BackendTests {
           extra: ["key": .string(key), "operation": .string("edit"), "expectedBody": .string("stale"), "body": .string("edited")],
         ),
       ) }
+
       await backend.close()
     } catch { await backend.close()
       throw error
@@ -260,23 +286,29 @@ struct BackendTests {
       let filters = try await backend.call("filters", .object([:]))
       #expect(filters["presets"]?.array?.contains(preset) == true)
       #expect(filters["labels"]?.array?.contains(.string("needs review")) == true)
+
       let toggled = try await backend.call(
         "filter.label",
         .object(["query": .string("is:open"), "label": .string("needs review")]),
       )
+
       #expect(toggled.string == "is:open label:\"needs review\"")
       _ = try await backend.call("filter.delete", .object(["id": .string("saved")]))
       let issue = try await backend.call("open", .object(["number": .number(43), "kind": .string("issue")]))
       #expect(issue["item"]?["kind"]?.string == "issue")
+
       let preview = try await backend.call(
         "review.preview",
         .object(["number": .number(43), "head": .string(""), "body": .string("Issue discussion")]),
       )
+
       #expect(preview["preview"]?["body"]?.string == "Issue discussion")
+
       await #expect(throws: TataraError.self) { try await backend.call(
         "review.preview",
         .object(["number": .number(43), "head": .string(""), "event": .string("APPROVE")]),
       ) }
+
       await backend.close()
     } catch { await backend.close()
       throw error
@@ -292,16 +324,20 @@ struct BackendTests {
       #expect(inspected["item"]?["id"]?["number"]?.integer == 44)
       let retained = try await backend.call("draft.list", params(detail))
       #expect(retained.array?.count == 1)
+
       let hits = try await backend.call(
         "search.content",
         params(detail, extra: ["query": .string("guard"), "mode": .string("plain")]),
       )
+
       #expect(hits.array?.count == 2)
       _ = try await backend.call("open", .object(["number": .number(44)]))
+
       await #expect(throws: TataraError.self) { try await backend.call(
         "search.content",
         params(detail, extra: ["query": .string("guard")]),
       ) }
+
       await backend.close()
     } catch { await backend.close()
       throw error
@@ -330,6 +366,7 @@ struct BackendTests {
           _ = try? await backend.call("open", .object(["number": .number(44)]))
         })
       }
+
       await #expect(throws: TataraError.self) { try await backend.call("search.files", search) }
       await backend.close()
     } catch { await backend.close()
@@ -343,14 +380,17 @@ struct BackendTests {
     do {
       let hunk = try #require(detail["hunks"]?.array?.first?["id"]?.string)
       _ = try await backend.call("review.mark", params(detail, extra: ["hunk": .string(hunk), "reviewed": .bool(true)]))
+
       _ = try await backend.call(
         "review.mark",
         params(detail, extra: ["path": .string("Sources/ReviewQueue.swift"), "reviewed": .bool(true)]),
       )
+
       _ = try await backend.call(
         "review.summary",
         params(detail, extra: ["body": .string("Durable summary"), "event": .string("APPROVE")]),
       )
+
       let draft = try await backend.call("draft.add", params(detail, extra: ["comment": try comment()]))
       let refreshed = try await backend.call("refresh", .object([:]))
       #expect(refreshed["reviewState"]?["summary"]?.string == "Durable summary")
@@ -361,35 +401,45 @@ struct BackendTests {
       let json = try await backend.call("review.export", params(detail, extra: ["format": .string("json")]))
       #expect(json["identity"]?["head"] == detail["revision"]?["head"])
       #expect(json["identity"]?["mergeBase"] == detail["revision"]?["mergeBase"])
+
       let scoped = try await backend.call("search.content", params(detail, extra: [
         "query": .string("guard"),
         "paths": .array([.string("Sources/Selection.swift")]),
       ]))
+
       #expect(scoped.array?.count == 1)
       #expect(scoped.array?.first?["location"]?["path"]?.string == "Sources/Selection.swift")
+
       let empty = try await backend.call(
         "search.content",
         params(detail, extra: ["query": .string("guard"), "paths": .array([])]),
       )
+
       #expect(empty.array?.isEmpty == true)
+
       await #expect(throws: TataraError.self) { try await backend.call(
         "search.files",
         params(detail, extra: ["paths": .array([.string("foreign.swift")])]),
       ) }
+
       let file = try await backend.call("review.preview", params(detail, extra: ["single": .bool(true), "fileComment": .object([
         "path": .string("Sources/ReviewQueue.swift"),
         "body": .string("File level comment"),
       ])]))
+
       #expect(file["preview"]?["fileComment"]?["path"]?.string == "Sources/ReviewQueue.swift")
       #expect(file["preview"]?["comments"]?.array?.isEmpty == true)
+
       await #expect(throws: TataraError.self) { try await backend.call(
         "review.mark",
         params(detail, extra: ["hunk": .string("foreign"), "reviewed": .bool(true)]),
       ) }
+
       await #expect(throws: TataraError.self) { try await backend.call(
         "review.export",
         params(detail, extra: ["mergeBase": .string("other-base")]),
       ) }
+
       await backend.close()
     } catch { await backend.close()
       throw error
@@ -404,6 +454,7 @@ struct BackendTests {
     let store = try await ReviewSessionStore.open(at: database)
     let (backend, detail) = try await session(store: store)
     let base = try #require(detail["revision"]?["mergeBase"]?.string)
+
     let position = RPCValue.object([
       "view": .string("diff"),
       "path": .string("Sources/ReviewQueue.swift"),
@@ -414,6 +465,7 @@ struct BackendTests {
       "leftColumn": .number(0),
       "paired": .bool(true),
     ])
+
     let payload = try params(detail, extra: ["mergeBase": .string(base), "position": position, "visitedAt": .number(2)])
     _ = try await backend.call("draft.add", params(detail, extra: ["comment": try comment()]))
     _ = try await backend.call("review.visit", payload)

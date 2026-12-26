@@ -7,6 +7,7 @@ import PackageDescription
 let macOSDeploymentTarget = "27.0"
 let macOSSDKVersion = "27.3"
 let swiftSettings: [SwiftSetting] = [.defaultIsolation(nil)]
+
 /// Record the pinned SDK independently of the linker's inherited SDKROOT.
 let linkerSettings: [LinkerSetting] = [.unsafeFlags([
   "-Xlinker",
@@ -19,7 +20,10 @@ let linkerSettings: [LinkerSetting] = [.unsafeFlags([
   macOSSDKVersion,
 ])]
 
-let serialization: [Target.Dependency] = [.product(name: "Serialization", package: "swift-serialization"), .product(name: "SerializationJSON", package: "swift-serialization")]
+let serialization: [Target.Dependency] = [
+  .product(name: "Serialization", package: "swift-serialization"),
+  .product(name: "SerializationJSON", package: "swift-serialization"),
+]
 
 let package = Package(
   name: "tatara.nvim",
@@ -33,8 +37,18 @@ let package = Package(
   ],
   targets: [
     .binaryTarget(name: "TataraFFF", path: "ThirdParty/FFFBridge/TataraFFF.xcframework"),
-    .target(name: "TataraCore", dependencies: serialization + ["TataraFFF"], path: "TataraCore/Sources", swiftSettings: swiftSettings),
-    .target(name: "TataraKit", dependencies: serialization + ["TataraCore"], path: "TataraKit/Sources", swiftSettings: swiftSettings),
+    .target(
+      name: "TataraCore",
+      dependencies: serialization + ["TataraFFF"],
+      path: "TataraCore/Sources",
+      swiftSettings: swiftSettings,
+    ),
+    .target(
+      name: "TataraKit",
+      dependencies: serialization + ["TataraCore"],
+      path: "TataraKit/Sources",
+      swiftSettings: swiftSettings,
+    ),
     .target(
       name: "TataraSystem",
       dependencies: serialization + ["TataraCore", "TataraKit", .product(name: "Subprocess", package: "swift-subprocess")],
@@ -73,7 +87,14 @@ let package = Package(
     ),
     .testTarget(
       name: "TataraTests",
-      dependencies: serialization + ["TataraCore", "TataraKit", "TataraSystem", "TataraGitHub", "TataraPersistence", "TataraBridge"],
+      dependencies: serialization + [
+        "TataraCore",
+        "TataraKit",
+        "TataraSystem",
+        "TataraGitHub",
+        "TataraPersistence",
+        "TataraBridge",
+      ],
       path: "TataraTests/Sources",
       swiftSettings: swiftSettings,
       linkerSettings: linkerSettings,

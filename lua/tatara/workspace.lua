@@ -355,8 +355,14 @@ return function(Session, scratch, replace, valid)
         .. t('Comments')
         .. ' '
         .. count(detail and #detail.comments or info.commentCount)
-        .. (self.detail and self.detail.item.id.number == item.id.number and self.detail.item.kind == item.kind
-          and #self.draft > 0 and (' · ' .. t('Pending') .. ' ' .. #self.draft) or '')
+        .. (
+          self.detail
+            and self.detail.item.id.number == item.id.number
+            and self.detail.item.kind == item.kind
+            and #self.draft > 0
+            and (' · ' .. t('Pending') .. ' ' .. #self.draft)
+          or ''
+        )
       lines[#lines + 1] = '+'
         .. count(info.additions)
         .. ' −'

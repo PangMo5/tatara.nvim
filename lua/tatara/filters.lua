@@ -14,8 +14,14 @@ return function(Session)
     self:cancel(self.filter_request)
     self.filter_request = self:call('filters', { kind = kind }, function(data)
       self.filter_request = nil
-      if self.opening or generation ~= self.list_generation or mode ~= self.mode or detail ~= self.detail
-        or api.nvim_get_current_win() ~= origin or api.nvim_get_current_buf() ~= origin_buf then
+      if
+        self.opening
+        or generation ~= self.list_generation
+        or mode ~= self.mode
+        or detail ~= self.detail
+        or api.nvim_get_current_win() ~= origin
+        or api.nvim_get_current_buf() ~= origin_buf
+      then
         return
       end
       if mode == 'list' then
@@ -89,17 +95,23 @@ return function(Session)
         end
         local tick = api.nvim_buf_get_changedtick(form.buf)
         local next_label = table.remove(form.queue, 1)
-        form.pending = self:call('filter.label', { label = next_label, query = query() }, function(value)
-          form.pending = nil
-          if not active() or tick ~= api.nvim_buf_get_changedtick(form.buf) then
-            form.queue = {}
-            return
+        form.pending = self:call(
+          'filter.label',
+          { label = next_label, query = query() },
+          function(value)
+            form.pending = nil
+            if not active() or tick ~= api.nvim_buf_get_changedtick(form.buf) then
+              form.queue = {}
+              return
+            end
+            set_query(value)
+            toggle_label()
+          end,
+          false,
+          function()
+            form.pending, form.queue = nil, {}
           end
-          set_query(value)
-          toggle_label()
-        end, false, function()
-          form.pending, form.queue = nil, {}
-        end)
+        )
       end
       local function reload(selected)
         if not active() then
@@ -183,7 +195,12 @@ return function(Session)
                 kind = 'tatara.delete_preset',
                 prompt = t('Delete preset') .. ' · ' .. item.name,
               }, function(choice)
-                if choice ~= t('Delete') or not active() or form.data.presets ~= items or api.nvim_get_current_buf() ~= buf then
+                if
+                  choice ~= t('Delete')
+                  or not active()
+                  or form.data.presets ~= items
+                  or api.nvim_get_current_buf() ~= buf
+                then
                   return
                 end
                 self:call('filter.delete', { id = item.id }, function()
@@ -213,8 +230,13 @@ return function(Session)
           prompt = t('Preset name') .. ': ',
           default = form.selected and not form.selected.id:match('^builtin:') and form.selected.name or '',
         }, function(name)
-          if not name or not active() or api.nvim_buf_get_changedtick(form.buf) ~= tick or form.selected ~= selected
-            or api.nvim_get_current_buf() ~= form.buf then
+          if
+            not name
+            or not active()
+            or api.nvim_buf_get_changedtick(form.buf) ~= tick
+            or form.selected ~= selected
+            or api.nvim_get_current_buf() ~= form.buf
+          then
             return
           end
           local id = form.selected and not form.selected.id:match('^builtin:') and form.selected.id

@@ -99,22 +99,26 @@ public enum ReviewSessionChange: Sendable {
 
     case .update(let id, let comment, let expectedBody):
       guard let index = state.drafts.firstIndex(where: { $0.id == id }) else { throw TataraError(.revisionChanged) }
+
       if let expectedBody, state.drafts[index].comment.body != expectedBody {
         throw TataraError(
           .revisionChanged,
           detail: "This draft changed in another editor. Reload the review before editing it.",
         )
       }
+
       state.drafts[index].comment = comment
 
     case .remove(let id, let expectedBody):
       guard state.drafts.contains(where: { $0.id == id }) else { throw TataraError(.revisionChanged) }
+
       if let expectedBody, state.drafts.first(where: { $0.id == id })?.comment.body != expectedBody {
         throw TataraError(
           .revisionChanged,
           detail: "This draft changed in another editor. Reload the review before removing it.",
         )
       }
+
       state.drafts.removeAll { $0.id == id }
 
     case .markFile(let path, let reviewed):
@@ -136,10 +140,12 @@ public enum ReviewSessionChange: Sendable {
 
     case .submitted(let drafts, let body):
       state.drafts.removeAll { drafts.contains($0) }
+
       if state.summary == body {
         state.summary = ""
       }
     }
+
     try state.validate()
   }
 }
@@ -166,6 +172,7 @@ public struct ReviewHunk: Codable, Equatable, Sendable {
       guard row.hasPrefix("@@ ") else { return nil }
       let fields = row.split(separator: " ")
       guard fields.count >= 4, fields[3] == "@@" else { return nil }
+
       func range(_ text: Substring, _ prefix: Character) -> (Int, Int)? {
         guard text.first == prefix else { return nil }
         let parts = text.dropFirst().split(separator: ",", omittingEmptySubsequences: false)
@@ -178,8 +185,10 @@ public struct ReviewHunk: Codable, Equatable, Sendable {
           count >= 0,
           start <= Int.max - count
         else { return nil }
+
         return (start, count)
       }
+
       guard let old = range(fields[1], "-"), let new = range(fields[2], "+") else { return nil }
       let id = "\(file.path.utf8.count):\(file.path):\(old.0),\(old.1):\(new.0),\(new.1)"
       return Self(id: id, path: file.path, oldStart: old.0, oldCount: old.1, newStart: new.0, newCount: new.1)
@@ -205,16 +214,20 @@ public enum ReviewExport {
       result += "Use these notes as review feedback. Verify each location against the given commit before making changes.\n\n"
       let head = comparison.worktreeParent == nil ? code(comparison.head) : "worktree snapshot"
       result += "Comparison: \(code(comparison.base))…\(head)\n"
+
       if let parent = comparison.worktreeParent {
         result += "Branch HEAD at capture: \(parent)\n"
       }
     } else {
       result = "# Review · \(identity.repository.slug)#\(identity.number)\n\n"
     }
+
     result += "Head: \(identity.head)\nMerge base: \(identity.mergeBase)\n\n"
+
     if !state.summary.isEmpty {
       result += state.summary + "\n\n"
     }
+
     for (index, draft) in state.drafts.enumerated() {
       let comment = draft.comment
       let range = comment.startLine.map { "\($0)-\(comment.line)" } ?? "\(comment.line)"
@@ -222,14 +235,17 @@ public enum ReviewExport {
         let path = comment.side == .left ? detail.file(at: comment.path)?.previousPath ?? comment.path : comment.path
         let side = comment.side == .left ? "LEFT (merge base)" : "RIGHT (head)"
         result += "## \(index + 1). \(code(path + ":" + range)) · \(side)\n\n"
+
         if path != comment.path {
           result += "Renamed to \(code(comment.path)).\n\n"
         }
       } else {
         result += "## \(index + 1). \(comment.path):\(range) · \(comment.side.rawValue)\n\n"
       }
+
       result += comment.body + "\n\n"
     }
+
     return result
   }
 

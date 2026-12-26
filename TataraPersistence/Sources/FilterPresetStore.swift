@@ -36,12 +36,14 @@ public actor FilterPresetStore {
   public static func open(at url: URL? = nil) async throws -> Self {
     let base = ProcessInfo.processInfo.environment["XDG_DATA_HOME"].map { URL(fileURLWithPath: $0) }
       ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share")
+
     let file = url ?? base.appendingPathComponent("tatara/state/filters.sqlite")
     try FileManager.default.createDirectory(
       at: file.deletingLastPathComponent(),
       withIntermediateDirectories: true,
       attributes: [.posixPermissions: 0o700],
     )
+
     let database = try DatabaseQueue(path: file.path)
     var migrator = DatabaseMigrator()
     migrator.registerMigration("Create filter presets") { db in
@@ -54,6 +56,7 @@ public actor FilterPresetStore {
         ) STRICT
         """).execute(db)
     }
+
     try migrator.migrate(database)
     return Self(database)
   }

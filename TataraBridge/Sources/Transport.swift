@@ -24,12 +24,14 @@ public actor RPCWriter {
         "id": value["id"] ?? .null,
         "error": .object(["code": .number(-32001), "message": .string("Backend response exceeds 16 MiB.")]),
       ]))
+
       try FileHandle.standardOutput.write(contentsOf: data)
     } else {
       try bytes.span.bytes.withUnsafeBytes { buffer in
         try FileHandle.standardOutput.write(contentsOf: buffer)
       }
     }
+
     try FileHandle.standardOutput.write(contentsOf: [10] as [UInt8])
   }
 
@@ -49,8 +51,6 @@ public actor RPCTransport {
 
   // MARK: Public
 
-  static let frameLimit = 16 * 1024 * 1024
-
   @concurrent
   public static func run() async throws {
     let transport = RPCTransport()
@@ -60,6 +60,7 @@ public actor RPCTransport {
       if chunk.isEmpty {
         break
       }
+
       var start = chunk.startIndex
       while start < chunk.endIndex {
         let end = chunk[start...].firstIndex(of: 10) ?? chunk.endIndex
@@ -67,14 +68,18 @@ public actor RPCTransport {
           await transport.finish()
           throw TataraError(.invalidResponse, detail: "RPC frame exceeds 16 MiB.")
         }
+
         buffer.append(chunk[start..<end])
+
         if end < chunk.endIndex, !buffer.isEmpty {
           await transport.accept(buffer)
           buffer.removeAll(keepingCapacity: true)
         }
+
         start = end + 1
       }
     }
+
     await transport.finish()
   }
 
@@ -86,8 +91,10 @@ public actor RPCTransport {
         if !writes.contains(id) {
           tasks.removeValue(forKey: id)?.cancel()
         }
+
         return
       }
+
       guard
         value["jsonrpc"]?.string == "2.0",
         let id = value["id"]?.integer,
@@ -96,11 +103,14 @@ public actor RPCTransport {
         tasks[id] == nil,
         tasks.count < 32
       else { throw TataraError(.invalidResponse, detail: "Invalid, duplicate or excessive RPC requests.") }
+
       lastID = id
       let params = value["params"] ?? .object([:])
+
       if method == "write.confirm" || method == "review.visit" {
         writes.insert(id)
       }
+
       tasks[id] = Task {
         let response: RPCValue
         do {
@@ -111,6 +121,7 @@ public actor RPCTransport {
               "params": .object(["id": .number(Double(id)), "message": .string(message)]),
             ]))
           })
+
           try Task.checkCancellation()
           response = .object(["jsonrpc": .string("2.0"), "id": .number(Double(id)), "result": result])
         } catch {
@@ -125,9 +136,11 @@ public actor RPCTransport {
             ]),
           ])
         }
+
         if !Task.isCancelled {
           try? await writer.write(response)
         }
+
         tasks[id] = nil
         writes.remove(id)
       }
@@ -147,12 +160,16 @@ public actor RPCTransport {
     await backend.close()
   }
 
+  // MARK: Internal
+
+  static let frameLimit = 16 * 1024 * 1024
+
   // MARK: Private
 
   private let backend: Backend
   private let writer: RPCWriter
-  private var tasks = [Int: Task<Void, Never>]()
-  private var writes = Set<Int>()
+  private var tasks: [Int: Task<Void, Never>] = [:]
+  private var writes: Set<Int> = []
   private var lastID = 0
 
 }

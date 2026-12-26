@@ -16,10 +16,10 @@ struct ToolError: Error, CustomStringConvertible {
   var description: String
 }
 
-let fm = FileManager.default
+let fm: FileManager = .default
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
 var environment = ProcessInfo.processInfo.environment
-let arguments = Array(CommandLine.arguments.dropFirst())
+let arguments: Array = Array(CommandLine.arguments.dropFirst())
 
 func require(_ condition: Bool, _ message: String) throws {
   if !condition {
@@ -43,6 +43,7 @@ func write(_ text: String, _ url: URL) throws {
 func json(_ url: URL) throws -> [String: Any] {
   guard let value = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
   else { throw ToolError("Invalid JSON: \(url.path)") }
+
   return value
 }
 
@@ -61,6 +62,7 @@ func run(
   process.arguments = [command] + args
   process.currentDirectoryURL = cwd
   process.environment = environment
+
   // A temporary file avoids pipe-capacity deadlocks for large command output.
   let directory = try temporary("command")
   defer { try? fm.removeItem(at: directory) }
@@ -71,17 +73,21 @@ func run(
     fm.createFile(atPath: destination.path, contents: nil)
     handle = try FileHandle(forWritingTo: destination)
     process.standardOutput = handle
+
     if mergeStandardError {
       process.standardError = handle
     }
   }
+
   defer { try? handle?.close() }
   try process.run()
   process.waitUntilExit()
+
   try require(
     process.terminationStatus == 0,
     "\(command) failed with status \(process.terminationStatus)\(secret ? "" : ": " + args.joined(separator: " "))",
   )
+
   return capture ? try read(destination) : ""
 }
 
@@ -100,6 +106,7 @@ func version() throws -> String {
     match.range(at: 1),
     in: source,
   ) else { throw ToolError("TataraVersion.current must declare a semantic version.") }
+
   return String(source[range])
 }
 
@@ -110,6 +117,7 @@ func digest(_ url: URL) throws -> String {
   while let data = try handle.read(upToCount: 1_048_576), !data.isEmpty {
     hasher.update(data: data)
   }
+
   return hasher.finalize().map { String(format: "%02x", $0) }.joined()
 }
 
@@ -129,6 +137,7 @@ func generated(_ text: String, at url: URL, check: Bool) throws {
 func notices(check: Bool) throws {
   guard let pins = try json(path("Package.resolved"))["pins"] as? [[String: Any]]
   else { throw ToolError("Missing package pins.") }
+
   var sources = pins.map { ($0, path(".build/checkouts/\($0["identity"] as? String ?? "")")) }
   let fff = try json(path("ThirdParty/FFFBridge/upstream.json"))
   sources.append(([
@@ -136,6 +145,7 @@ func notices(check: Bool) throws {
     "location": fff["repository"] as? String ?? "",
     "state": ["revision": fff["revision"] as? String ?? ""],
   ], path("ThirdParty/FFFBridge")))
+
   if
     fm.fileExists(atPath: path("Scripts/NvimSmoke/Package.resolved").path),
     let helperPins = try json(path("Scripts/NvimSmoke/Package.resolved"))["pins"] as? [[String: Any]]
@@ -144,6 +154,7 @@ func notices(check: Bool) throws {
       sources.append((pin, path("Scripts/NvimSmoke/.build/checkouts/\(pin["identity"] as? String ?? "")")))
     }
   }
+
   var parts = [
     "# Third-Party Notices",
     "",
@@ -153,6 +164,7 @@ func notices(check: Bool) throws {
     "<!-- REUSE-IgnoreStart -->",
     "",
   ]
+
   for (pin, sourceDirectory) in sources {
     guard
       let identity = pin["identity"] as? String,
@@ -160,15 +172,18 @@ func notices(check: Bool) throws {
       let state = pin["state"] as? [String: String],
       let revision = state["revision"]
     else { throw ToolError("Invalid dependency pin.") }
+
     let directory = sourceDirectory.resolvingSymlinksInPath()
     guard let enumerator = fm.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey])
     else { throw ToolError("Run swift Scripts/Tatara.swift resolve first.") }
+
     var files = [URL]()
     for case let file as URL in enumerator {
       if file.pathComponents.contains(".git") {
         enumerator.skipDescendants()
         continue
       }
+
       let name = file.lastPathComponent.uppercased().components(separatedBy: ".")[0]
       if
         ["LICENSE", "LICENCE", "NOTICE", "COPYING"].contains(name),
@@ -177,9 +192,11 @@ func notices(check: Bool) throws {
         files.append(file)
       }
     }
+
     try require(!files.isEmpty, "No license found for \(identity)")
     let heading = state["version"].map { "\(identity) \($0)" } ?? identity
     parts += ["## \(heading)", "", "Source: \(location)", "", "Revision: `\(revision)`", ""]
+
     for file in files.sorted(by: { $0.path < $1.path }) {
       try parts += [
         "### \(file.path.dropFirst(directory.path.count + 1))",
@@ -190,6 +207,7 @@ func notices(check: Bool) throws {
         "",
       ]
     }
+
     if identity == "swift-toml" {
       let header = try read(directory.appendingPathComponent("Sources/CTomlPlusPlus/toml.hpp"))
       parts += [
@@ -202,6 +220,7 @@ func notices(check: Bool) throws {
       ]
     }
   }
+
   try parts += [
     "## Swift compatibility runtime",
     "",
@@ -224,6 +243,7 @@ func notices(check: Bool) throws {
     "<!-- REUSE-IgnoreEnd -->",
     "",
   ]
+
   try generated(parts.joined(separator: "\n"), at: path("THIRD_PARTY_NOTICES.md"), check: check)
   print("Validated notices for \(sources.count) packages, the Swift runtime and Catppuccin.")
 }
@@ -237,6 +257,7 @@ func checkTests(_ url: URL) throws {
     let count = Int(text[range]),
     count > 0
   else { throw ToolError("No nonzero successful Swift Testing run found.") }
+
   print("Confirmed \(count) executed Swift Testing tests.")
 }
 
@@ -245,17 +266,21 @@ func runtimeLibraries(for binary: URL, architecture: String? = nil) throws -> [S
   let dependencies = try run("otool", flags + ["-L", binary.path], capture: true)
     .components(separatedBy: "\n").dropFirst()
     .compactMap { $0.split(whereSeparator: \.isWhitespace).first.map(String.init) }
+
   var libraries = [String]()
   for dependency in dependencies {
     if dependency.hasPrefix("/usr/lib/") || dependency.hasPrefix("/System/Library/") {
       continue
     }
+
     try require(
       dependency == "@rpath/libswiftCompatibilitySpan.dylib",
       "Unexpected non-system dynamic dependency: \(dependency)",
     )
+
     libraries.append(URL(fileURLWithPath: dependency).lastPathComponent)
   }
+
   return libraries
 }
 
@@ -263,12 +288,14 @@ func runtimeFiles(in directory: URL, architecture: String? = nil) throws -> [URL
   let binary = directory.appendingPathComponent("tatara")
   let files = try [binary] + runtimeLibraries(for: binary, architecture: architecture)
     .map { directory.appendingPathComponent($0) }
+
   for file in files {
     try require(
       fm.fileExists(atPath: file.path),
       "Missing runtime file: \(file.path). Run swift Scripts/Tatara.swift build Release.",
     )
   }
+
   return files
 }
 
@@ -287,16 +314,20 @@ func prepareRuntime(in directory: URL) throws {
       directory.path,
     ])
   }
+
   for file in try runtimeFiles(in: directory).dropFirst() {
     try run("codesign", ["--force", "--sign", "-", file.path])
     try run("codesign", ["--verify", "--strict", file.path])
   }
+
   let commands = try run("otool", ["-l", binary.path], capture: true)
   let regex = try NSRegularExpression(pattern: #"cmd LC_RPATH\n\s+cmdsize \d+\n\s+path (.+) \(offset \d+\)"#)
   let paths = regex.matches(in: commands, range: NSRange(commands.startIndex..., in: commands)).compactMap { match in
     Range(match.range(at: 1), in: commands).map { String(commands[$0]) }
   }
+
   try require(libraries.isEmpty || paths.contains("@loader_path"), "Swift runtime requires a loader-relative search path.")
+
   for path in paths where path != "/usr/lib/swift" && path != "@loader_path" {
     try run("install_name_tool", ["-delete_rpath", path, binary.path])
   }
@@ -312,11 +343,14 @@ func toolchain(requiresReleaseBuild: Bool = false) throws {
   try require(xcode.hasPrefix("Xcode 27.3\n"), "Tatara requires Xcode 27.3. Select it with DEVELOPER_DIR.")
   try require(compiler.contains("Swift version 6.4.4"), "Tatara requires the Xcode 27.3 Swift 6.4.4 compiler.")
   try require(sdk.trimmingCharacters(in: .whitespacesAndNewlines) == "27.3", "Tatara requires the macOS 27.3 SDK.")
+
   if requiresReleaseBuild {
     try require(xcode.contains("Build version 27C47"), "Binary releases require the stable Xcode 27.3 build 27C47.")
   }
+
   let sdkRoot = try run("xcrun", ["--sdk", "macosx", "--show-sdk-path"], capture: true)
     .trimmingCharacters(in: .whitespacesAndNewlines)
+
   try require(sdkRoot.hasPrefix("/") && sdkRoot.hasSuffix(".sdk"), "xcrun must report an absolute macOS SDK path.")
   environment["SDKROOT"] = sdkRoot
   print("macOS SDK path: \(sdkRoot)")
@@ -328,9 +362,11 @@ func buildArguments(_ configuration: String, architecture: String? = nil) throws
   var args = ["--configuration", configuration]
   if let architecture {
     try require(["arm64", "x86_64"].contains(architecture), "Unsupported architecture: \(architecture)")
+
     // Preserve each dependency's deployment target; the root manifest owns macOS 27.
     args += ["--arch", architecture]
   }
+
   return args
 }
 
@@ -339,8 +375,10 @@ func swiftProducts(_ configuration: String = "release", architecture: String? = 
   if let packagePath {
     args += ["--package-path", packagePath]
   }
+
   let output = try run("swift", ["build"] + args + ["--show-bin-path"], capture: true)
     .trimmingCharacters(in: .whitespacesAndNewlines)
+
   try require(!output.isEmpty, "SwiftPM did not report a products directory.")
   return URL(fileURLWithPath: output)
 }
@@ -358,17 +396,22 @@ func validateBuildMetadata(_ binary: URL) throws {
     let platforms = manifest["platforms"] as? [[String: Any]],
     let minimum = platforms.first(where: { $0["platformName"] as? String == "macos" })?["version"] as? String
   else { throw ToolError("Package.swift must declare the macOS deployment target.") }
+
   let expectedSDK = try run("xcrun", ["--sdk", "macosx", "--show-sdk-version"], capture: true)
     .trimmingCharacters(in: .whitespacesAndNewlines)
+
   let commands = try run("otool", ["-l", binary.path], capture: true)
+
   let regex = try NSRegularExpression(
     pattern: #"cmd LC_BUILD_VERSION\n\s+cmdsize \d+\n\s+platform 1\n\s+minos ([\d.]+)\n\s+sdk ([\d.]+)"#
   )
+
   guard
     let match = regex.firstMatch(in: commands, range: NSRange(commands.startIndex..., in: commands)),
     let minimumRange = Range(match.range(at: 1), in: commands),
     let sdkRange = Range(match.range(at: 2), in: commands)
   else { throw ToolError("The executable must contain macOS build metadata.") }
+
   try require(commands[minimumRange] == minimum, "Executable deployment target does not match Package.swift.")
   try require(commands[sdkRange] == expectedSDK, "Executable SDK metadata does not match the selected macOS SDK.")
   print("Validated Mach-O deployment target \(minimum), SDK \(expectedSDK).")
@@ -390,9 +433,11 @@ func build(_ configuration: String, architecture: String? = nil) throws {
   try run("codesign", ["--force", "--sign", "-", "--identifier", "dev.PangMo5.tatara", binary.path])
   let directory = try products(configuration, architecture: architecture)
   try fm.createDirectory(at: directory.deletingLastPathComponent(), withIntermediateDirectories: true)
+
   if fm.fileExists(atPath: directory.path) {
     try fm.removeItem(at: directory)
   }
+
   try fm.moveItem(at: stage, to: directory)
   print("Prepared runtime at \(directory.path).")
 }
@@ -403,6 +448,7 @@ func nativePackageTarget(runtime: URL) throws -> URL {
     ["--headless", "--clean", "-i", "NONE", "-c", "lua io.stdout:write(vim.json.encode(vim.fn.stdpath('data')))", "-c", "qa"],
     capture: true,
   )
+
   let directory = try JSONDecoder().decode(String.self, from: Data(value.utf8))
   let target = URL(fileURLWithPath: directory).appendingPathComponent("site/pack/tatara/start/tatara.nvim")
   let attributes = try? fm.attributesOfItem(atPath: target.path)
@@ -411,10 +457,13 @@ func nativePackageTarget(runtime: URL) throws -> URL {
       let link = try? fm.destinationOfSymbolicLink(atPath: target.path),
       URL(fileURLWithPath: link).standardizedFileURL == runtime.standardizedFileURL
     else {
-      throw ToolError("A different native Tatara package already exists at " + target
-        .path + ". Preserve it and configure your preferred installation explicitly.")
+      throw ToolError(
+        "A different native Tatara package already exists at " + target
+          .path + ". Preserve it and configure your preferred installation explicitly."
+      )
     }
   }
+
   return target
 }
 
@@ -424,10 +473,12 @@ func installLocal(products: URL, prefix: URL) throws {
   for file in runtime {
     try run("codesign", ["--verify", "--strict", file.path])
   }
+
   try require(
     run(source.path, ["--version"], capture: true).trimmingCharacters(in: .whitespacesAndNewlines) == version(),
     "Built version does not match TataraVersion.current.",
   )
+
   let bin = prefix.appendingPathComponent("bin")
   let share = prefix.appendingPathComponent("share/tatara")
   let installedRuntime = share.appendingPathComponent("runtime")
@@ -437,32 +488,41 @@ func installLocal(products: URL, prefix: URL) throws {
   let staged = bin.appendingPathComponent(".tatara-\(UUID())")
   defer { try? fm.removeItem(at: staged) }
   try fm.copyItem(at: source, to: staged)
+
   for file in runtime.dropFirst() {
     let stagedLibrary = bin.appendingPathComponent(".\(file.lastPathComponent)-\(UUID())")
     defer { try? fm.removeItem(at: stagedLibrary) }
     try fm.copyItem(at: file, to: stagedLibrary)
+
     try require(
       rename(stagedLibrary.path, bin.appendingPathComponent(file.lastPathComponent).path) == 0,
       "Atomic runtime library replacement failed: \(errno)",
     )
   }
+
   for name in ["LICENSE", "LICENSES", "THIRD_PARTY_NOTICES.md", "README.md", "CONTRIBUTING.md", "docs"] {
     let destination = share.appendingPathComponent(name)
     if fm.fileExists(atPath: destination.path) {
       try fm.removeItem(at: destination)
     }
+
     try fm.copyItem(at: path(name), to: destination)
   }
+
   try copyPlugin(to: installedRuntime)
   try run("nvim", ["--headless", "--clean", "-i", "NONE", "-c", "helptags doc", "-c", "qa"], cwd: installedRuntime)
+
   try require(
     fm.fileExists(atPath: installedRuntime.appendingPathComponent("doc/tags").path),
     "Neovim did not generate help tags for the installed runtime.",
   )
+
   try fm.createDirectory(at: nativePackage.deletingLastPathComponent(), withIntermediateDirectories: true)
+
   if !fm.fileExists(atPath: nativePackage.path) {
     try fm.createSymbolicLink(at: nativePackage, withDestinationURL: installedRuntime)
   }
+
   let metadata: [String: Any] = try [
     "source": root.path,
     "source_commit": run("git", ["rev-parse", "HEAD"], capture: true).trimmingCharacters(in: .whitespacesAndNewlines),
@@ -473,22 +533,27 @@ func installLocal(products: URL, prefix: URL) throws {
     "runtime_libraries": runtime.dropFirst().map { try ["name": $0.lastPathComponent, "sha256": digest($0)] },
     "updated_at": ISO8601DateFormatter().string(from: Date()),
   ]
+
   try require(
     rename(staged.path, bin.appendingPathComponent("tatara").path) == 0,
     "Atomic executable replacement failed: \(errno)",
   )
+
   try JSONSerialization.data(withJSONObject: metadata, options: [.prettyPrinted, .sortedKeys])
     .write(to: share.appendingPathComponent("installation.json"), options: .atomic)
+
   try print("Installed \(version()) at \(bin.path). Native Neovim package: \(nativePackage.path).")
 }
 
 func copyPlugin(to destination: URL) throws {
   try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+
   for name in ["lua", "plugin", "doc"] {
     let target = destination.appendingPathComponent(name)
     if fm.fileExists(atPath: target.path) {
       try fm.removeItem(at: target)
     }
+
     try fm.copyItem(at: path(name), to: target)
   }
 }
@@ -506,14 +571,17 @@ func localizations(check: Bool) throws {
         let value = unit["value"],
         !value.isEmpty
       else { throw ToolError("Missing translation: \(lang)/\(key)") }
+
       output[lang, default: [:]][key] = value
     }
   }
+
   let data = try JSONSerialization.data(withJSONObject: output, options: [.sortedKeys])
   let literal = try swiftLiteral(String(decoding: data, as: UTF8.self))
   let text =
     "-- Generated by Scripts/Tatara.swift localizations. Do not edit.\n-- SPDX-FileCopyrightText: 2026 PangMo5 and contributors\n-- SPDX-License-Identifier: AGPL-3.0-only\nreturn vim.json.decode(" +
     literal + ")\n"
+
   try generated(text, at: path("lua/tatara/strings.lua"), check: check)
   print("Validated \(strings.count) strings across 5 locales.")
 }
@@ -584,10 +652,12 @@ do {
 
   case "nvim-test":
     environment["TATARA_SOURCE_ROOT"] = root.path
+
     let setup = """
       lua vim.opt.rtp:prepend(vim.env.TATARA_SOURCE_ROOT); \
       if vim.env.TATARA_TEST_MARKVIEW_RTP then vim.opt.rtp:append(vim.env.TATARA_TEST_MARKVIEW_RTP) end
       """
+
     for test in [
       "rpc",
       "startup",

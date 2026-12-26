@@ -18,7 +18,6 @@ struct AnalysisWorktreeRetentionTests {
     var first: AnalysisWorkspace? = try await fixture.prepare(0, policy: policy)
     let firstPath = try #require(first?.directory)
     let second = try await fixture.prepare(1, policy: policy)
-    defer { withExtendedLifetime(second) { } }
     await #expect(throws: TataraError.self) { _ = try await fixture.prepare(2, policy: policy) }
     #expect(FileManager.default.fileExists(atPath: firstPath.path))
     first = nil
@@ -88,11 +87,13 @@ struct AnalysisWorktreeRetentionTests {
     process.arguments = ["15"]
     process.currentDirectoryURL = checkout
     try process.run()
+
     defer {
       if process.isRunning {
         process.terminate()
       }
     }
+
     try await fixture.prune(.init(idleSeconds: 0, minFreeBytes: 0))
     #expect(FileManager.default.fileExists(atPath: checkout.path))
   }
@@ -129,11 +130,13 @@ struct AnalysisWorktreeRetentionTests {
       let root = FileManager.default.temporaryDirectory.appendingPathComponent("tatara-worktree-test-\(UUID())")
       let source = root.appendingPathComponent("source")
       try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+
       do {
         let repository = try RepositoryID("owner/retention-fixture")
         let runner = CommandRunner.live
         var commits = [String]()
         _ = try await runner.checked("git", ["-C", source.path, "init", "-q"])
+
         _ = try await runner.checked("git", [
           "-C",
           source.path,
@@ -142,10 +145,12 @@ struct AnalysisWorktreeRetentionTests {
           "origin",
           "https://github.com/owner/retention-fixture.git",
         ])
+
         try Data("*.cache\n".utf8).write(to: source.appendingPathComponent(".gitignore"))
         try FileManager.default.createDirectory(at: source.appendingPathComponent("Sources"), withIntermediateDirectories: true)
         try Data("struct Foo {}".utf8).write(to: source.appendingPathComponent("Sources/Foo.swift"))
         _ = try await runner.checked("git", ["-C", source.path, "add", ".gitignore", "Sources/Foo.swift"])
+
         for index in 0 ..< 4 {
           _ = try await runner.checked("git", [
             "-C",
@@ -163,9 +168,11 @@ struct AnalysisWorktreeRetentionTests {
             "-qm",
             "Fixture \(index)",
           ])
+
           let commit = try await runner.checked("git", ["-C", source.path, "rev-parse", "HEAD"])
           commits.append(commit.text.trimmingCharacters(in: .newlines))
         }
+
         return .init(root: root, repository: repository, commits: commits)
       } catch {
         try? FileManager.default.removeItem(at: root)

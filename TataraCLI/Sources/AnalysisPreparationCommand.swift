@@ -6,7 +6,7 @@ import Foundation
 import TataraSystem
 
 struct AnalysisPreparationCommand: AsyncParsableCommand {
-  static let configuration = CommandConfiguration(
+  static let configuration: CommandConfiguration = CommandConfiguration(
     commandName: "prepare-analysis",
     abstract: "Run a user-owned preparation plan for an immutable analysis checkout.",
   )

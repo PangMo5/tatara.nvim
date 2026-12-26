@@ -251,8 +251,10 @@ return function(Session, scratch, replace, valid)
       self.item_rows, self.item_offsets, self.item_ends = {}, {}, {}
       for index, item in ipairs(self.items) do
         local info = item.github ~= vim.NIL and item.github or {}
-        local state = item.isDraft and 'Draft' or item.state == 'merged' and 'Merged'
-          or item.state == 'closed' and 'Closed' or 'Open'
+        local state = item.isDraft and 'Draft'
+          or item.state == 'merged' and 'Merged'
+          or item.state == 'closed' and 'Closed'
+          or 'Open'
         local icon = ({ Draft = '◌', Merged = '◆', Closed = '×', Open = '○' })[state]
         self.item_offsets[index] = #lines + 1
         lines[#lines + 1] = icon .. ' #' .. item.id.number .. ' ' .. item.title
@@ -308,8 +310,14 @@ return function(Session, scratch, replace, valid)
       self:map(self.list_buf, 'n', 'find_files', function()
         local version, current_kind = self.list_generation, self.list_kind
         vim.ui.input({ prompt = t('GitHub search query') .. ': ', default = self.forge_query }, function(value)
-          if value == nil or self.closed or self.mode ~= 'list' or self.list_generation ~= version
-            or api.nvim_get_current_tabpage() ~= self.tab or api.nvim_get_current_buf() ~= self.list_buf then
+          if
+            value == nil
+            or self.closed
+            or self.mode ~= 'list'
+            or self.list_generation ~= version
+            or api.nvim_get_current_tabpage() ~= self.tab
+            or api.nvim_get_current_buf() ~= self.list_buf
+          then
             return
           end
           self:list({ kind = current_kind, query = vim.trim(value) })
@@ -370,7 +378,12 @@ return function(Session, scratch, replace, valid)
       self:layout()
       self:preview_selected_item()
       self:map(self.selection_preview_buf, 'n', 'open', open_selected)
-      vim.keymap.set('n', '<Esc>', back, { buffer = self.selection_preview_buf, desc = 'Tatara: cancel item selection' })
+      vim.keymap.set(
+        'n',
+        '<Esc>',
+        back,
+        { buffer = self.selection_preview_buf, desc = 'Tatara: cancel item selection' }
+      )
       if preview_view and self.preview_selected == selected then
         api.nvim_win_call(self.right_win, function()
           vim.fn.winrestview(preview_view)
@@ -493,8 +506,15 @@ return function(Session, scratch, replace, valid)
     local head, base, number = self:revision().head, self:revision().mergeBase, self.detail.item.id.number
     local view = self.file_generation
     local function search(value)
-      if value == nil or self.closed or head ~= self:revision().head or base ~= self:revision().mergeBase
-        or number ~= self.detail.item.id.number or view ~= self.file_generation or api.nvim_get_current_tabpage() ~= self.tab then
+      if
+        value == nil
+        or self.closed
+        or head ~= self:revision().head
+        or base ~= self:revision().mergeBase
+        or number ~= self.detail.item.id.number
+        or view ~= self.file_generation
+        or api.nvim_get_current_tabpage() ~= self.tab
+      then
         return
       end
       self:cancel(self.search_request)

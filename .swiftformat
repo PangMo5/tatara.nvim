@@ -1,6 +1,6 @@
-# Airbnb Swift style, synced from commit 341e15448fce4c28aa8d36af171f39ab98b2913b (2026-10-29).
-# https://github.com/airbnb/swift/blob/341e15448fce4c28aa8d36af171f39ab98b2913b/Sources/AirbnbSwiftFormatTool/airbnb.swiftformat
---min-version 0.64.5
+# Airbnb Swift style, synced from commit 049d47ae9ab4a996f336cd907cecb2838d6c7602 (2026-12-19).
+# https://github.com/airbnb/swift/blob/049d47ae9ab4a996f336cd907cecb2838d6c7602/Sources/AirbnbSwiftFormatTool/airbnb.swiftformat
+--min-version 0.64.8
 
 # Preserve SPDX headers and generated/vendor sources.
 # REUSE-IgnoreStart
@@ -47,7 +47,10 @@
 --type-body-marks remove #organizeDeclarations
 --extension-acl on-declarations # extensionAccessControl
 --pattern-let inline # hoistPatternLet
---property-types inferred # redundantType, propertyTypes
+# JSON macros require stored property type names.
+--property-types infer-locals-only # propertyTypes
+--init-types auto # implicitMemberExpressions
+--init-type-min-length 100 # implicitMemberExpressions
 --type-blank-lines consistent # blankLinesAtStartOfScope, blankLinesAtEndOfScope
 --empty-braces spaced # emptyBraces
 --ranges preserve # spaceAroundOperators
@@ -62,7 +65,7 @@
 --doc-comments preserve # docComments
 --prefer-synthesized-init-for-internal-structs View,ViewModifier # redundantMemberwiseInit
 # Conditional assertions must remain conditional in parameterized tests.
-# SwiftFormat 0.64.5 otherwise turns a trailing if into a failing precondition.
+# The formatter otherwise turns a trailing if into a failing precondition.
 --guard-like-if-statements preserve # noGuardInTests
 --prefer-content-builder true # contentBuilder
 
@@ -75,6 +78,8 @@
 # rules
 --rules anyObjectProtocol
 --rules blankLinesBetweenScopes
+--rules blankLinesAroundMultilineStatements
+--rules blankLinesBeforeComments
 --rules consecutiveSpaces
 --rules consecutiveBlankLines
 --rules duplicateImports
@@ -88,7 +93,7 @@
 --rules redundantParens
 --rules redundantReturn
 --rules redundantSelf
---rules redundantType
+--rules redundantStaticSelf
 --rules redundantPattern
 --rules redundantGet
 --rules redundantFileprivate
@@ -141,6 +146,7 @@
 --rules preferForLoop
 --rules conditionalAssignment
 --rules ifExpressions
+--rules ifCase
 --rules wrapMultilineConditionalAssignment
 --rules wrapFunctionBodies
 --rules wrapPropertyBodies
@@ -151,6 +157,7 @@
 --rules consistentSwitchCaseSpacing
 --rules semicolons
 --rules propertyTypes
+--rules implicitMemberExpressions
 --rules blankLinesBetweenChainedFunctions
 --rules preferCountWhere
 --rules isEmpty
@@ -180,3 +187,4 @@
 --rules redundantEmptyView
 --rules contentBuilder
 --rules redundantSwiftUIGroup
+--rules onChangeParameters

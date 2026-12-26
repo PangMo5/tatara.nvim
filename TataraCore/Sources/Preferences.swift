@@ -12,17 +12,22 @@ public enum Language: String, CaseIterable, Codable, Sendable {
   case simplifiedChinese = "zh-Hans"
   case traditionalChinese = "zh-Hant"
 
+  // MARK: Public
+
   public static func resolve(_ identifier: String) -> Self {
     let tag = identifier.replacing("_", with: "-").lowercased()
     if tag.hasPrefix("ko") {
       return .korean
     }
+
     if tag.hasPrefix("ja") {
       return .japanese
     }
+
     if tag.hasPrefix("zh") {
       return tag.contains("hant") || tag.contains("tw") || tag.contains("hk") ? .traditionalChinese : .simplifiedChinese
     }
+
     return .english
   }
 }
