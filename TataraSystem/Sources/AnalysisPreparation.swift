@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import Foundation
+import Serialization
+import SerializationJSON
 import Subprocess
 import TataraCore
 
@@ -10,46 +12,72 @@ public enum AnalysisPreparation {
 
   // MARK: Public
 
-  public struct Plan: Decodable, Sendable {
-    public init(from decoder: any Decoder) throws {
-      try rejectUnknown(decoder, allowed: ["projects"])
-      let c = try decoder.container(keyedBy: CodingKeys.self)
-      projects = try c.decode([String: Project].self, forKey: .projects)
-    }
-
+  public struct Plan: JSONDeserializable, Sendable {
     public var projects: [String: Project]
 
-    enum CodingKeys: String, CodingKey { case projects }
+    public static func deserialize(from decoder: consuming some JSONDeserializerProtocol & ~Copyable & ~Escapable) throws(DeserializationError) -> Self {
+      var fields = try decoder.beginStruct()
+      guard try fields.nextKey() == "projects" else { throw .dataCorrupted(message: "Expected preparation projects") }
+      var entries = try fields.nextValue().beginStruct()
+      var projects: [String: Project] = [:]
+      while let key = try entries.nextKey() {
+        guard projects[key] == nil else { throw .dataCorrupted(message: "Duplicate preparation project") }
+        projects[key] = try entries.nextValue().deserialize(Project.self)
+      }
+      try entries.finish()
+      guard try fields.nextKey() == nil else { throw .dataCorrupted(message: "Unexpected preparation key") }
+      try fields.finish()
+      return Self(projects: projects)
+    }
   }
 
-  public struct Project: Decodable, Sendable {
-    public init(from decoder: any Decoder) throws {
-      try rejectUnknown(decoder, allowed: ["inputs", "commands", "environment"])
-      let c = try decoder.container(keyedBy: CodingKeys.self)
-      inputs = try c.decodeIfPresent([String].self, forKey: .inputs)
-      commands = try c.decode([Command].self, forKey: .commands)
-      environment = try c.decodeIfPresent([String: String?].self, forKey: .environment)
-    }
-
+  public struct Project: JSONDeserializable, Sendable {
     public var inputs: [String]?
     public var commands: [Command]
     public var environment: [String: String?]?
 
-    enum CodingKeys: String, CodingKey { case inputs, commands, environment }
+    public static func deserialize(from decoder: consuming some JSONDeserializerProtocol & ~Copyable & ~Escapable) throws(DeserializationError) -> Self {
+      var fields = try decoder.beginStruct()
+      var inputs: [String]?
+      var commands: [Command]?
+      var environment: [String: String?]?
+      var keys = Set<String>()
+      while let key = try fields.nextKey() {
+        guard keys.insert(key).inserted else { throw .dataCorrupted(message: "Duplicate preparation key") }
+        switch key {
+        case "inputs": inputs = try fields.nextValue().deserialize([String]?.self)
+        case "commands": commands = try fields.nextValue().deserialize([Command].self)
+        case "environment": environment = try fields.nextValue().deserialize([String: String?]?.self)
+        default: throw .dataCorrupted(message: "Unknown preparation key: " + key)
+        }
+      }
+      try fields.finish()
+      guard let commands else { throw .dataCorrupted(message: "Missing preparation commands") }
+      return Self(inputs: inputs, commands: commands, environment: environment)
+    }
   }
 
-  public struct Command: Decodable, Sendable {
-    public init(from decoder: any Decoder) throws {
-      try rejectUnknown(decoder, allowed: ["argv", "environment"])
-      let c = try decoder.container(keyedBy: CodingKeys.self)
-      argv = try c.decode([String].self, forKey: .argv)
-      environment = try c.decodeIfPresent([String: String?].self, forKey: .environment)
-    }
-
+  public struct Command: JSONDeserializable, Sendable {
     public var argv: [String]
     public var environment: [String: String?]?
 
-    enum CodingKeys: String, CodingKey { case argv, environment }
+    public static func deserialize(from decoder: consuming some JSONDeserializerProtocol & ~Copyable & ~Escapable) throws(DeserializationError) -> Self {
+      var fields = try decoder.beginStruct()
+      var argv: [String]?
+      var environment: [String: String?]?
+      var keys = Set<String>()
+      while let key = try fields.nextKey() {
+        guard keys.insert(key).inserted else { throw .dataCorrupted(message: "Duplicate preparation command key") }
+        switch key {
+        case "argv": argv = try fields.nextValue().deserialize([String].self)
+        case "environment": environment = try fields.nextValue().deserialize([String: String?]?.self)
+        default: throw .dataCorrupted(message: "Unknown preparation command key: " + key)
+        }
+      }
+      try fields.finish()
+      guard let argv else { throw .dataCorrupted(message: "Missing command arguments") }
+      return Self(argv: argv, environment: environment)
+    }
   }
 
   @concurrent
@@ -65,7 +93,11 @@ public enum AnalysisPreparation {
       .configuration,
       detail: "Analysis plans must be regular files no larger than 2 MiB.",
     ) }
-    let plan = try JSONDecoder().decode(Plan.self, from: Data(contentsOf: planURL))
+    let bytes = try Data(contentsOf: planURL)
+    guard bytes.count <= 2 * 1024 * 1024 else { throw TataraError(.configuration, detail: "Preparation plan exceeds 2 MiB.") }
+    let plan: Plan
+    do { plan = try TataraJSON.decode(Plan.self, from: bytes) }
+    catch { throw TataraError(.configuration, detail: "Invalid preparation plan: " + String(describing: error)) }
     let matches = plan.projects.filter { $0.key.lowercased() == repository.lowercased() }
     guard matches.count <= 1
     else { throw TataraError(.configuration, detail: "Multiple preparation plans match this repository.") }
@@ -205,30 +237,4 @@ public enum AnalysisPreparation {
   }
 
   // MARK: Private
-
-  private struct Key: CodingKey {
-    init?(stringValue: String) {
-      self.stringValue = stringValue
-    }
-
-    init?(intValue _: Int) {
-      nil
-    }
-
-    let stringValue: String
-
-    var intValue: Int? {
-      nil
-    }
-  }
-
-  private static func rejectUnknown(_ decoder: any Decoder, allowed: Set<String>) throws {
-    let c = try decoder.container(keyedBy: Key.self)
-    let unknown = c.allKeys.map(\.stringValue).filter { !allowed.contains($0) }.sorted()
-    guard unknown.isEmpty else { throw TataraError(
-      .configuration,
-      detail: "Unknown preparation keys: " + unknown.joined(separator: ", "),
-    ) }
-  }
-
 }

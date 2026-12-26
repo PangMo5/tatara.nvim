@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import Foundation
+import Serialization
+import SerializationJSON
 
 // MARK: - DiffRole
 
-public enum DiffRole: String, Codable, Sendable {
+public enum DiffRole: String, JSONSerializable, JSONDeserializable, Codable, Sendable {
   case metadata
   case filePath
   case hunkHeader
@@ -39,6 +41,8 @@ public enum DiffRole: String, Codable, Sendable {
 
 // MARK: - DiffSpan
 
+@JSONSerializable
+@JSONDeserializable
 public struct DiffSpan: Equatable, Codable, Sendable {
 
   // MARK: Lifecycle
@@ -68,8 +72,8 @@ public struct DiffSpan: Equatable, Codable, Sendable {
   public var text: String
   public var color: Int?
   public var bold: Bool
-  public var role: DiffRole?
   public var side: InlineComment.Side?
+  public var role: DiffRole?
   /// Difftastic's syntax category for a changed token; retain unknown future categories verbatim.
   public var highlight: String?
   public var commentKey: String?

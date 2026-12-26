@@ -178,6 +178,22 @@ struct GitHubTests {
   }
 
   @Test
+  func `account display names and immutable cache scopes come from one response`() async throws {
+    let runner = CommandRunner { executable, arguments, _ in
+      #expect(executable == "gh")
+      #expect(arguments == ["api", "--hostname", "example.test", "user"])
+      return .init(output: Data(#"{"login":"reviewer","id":152,"name":null}"#.utf8))
+    }
+    let account = try await GitHubAdapter(runner: runner).account(host: "example.test")
+    #expect(account.id == "152")
+    #expect(account.login == "reviewer")
+    for value in [#"{"id":"wrong","login":"x"}"#, #"{"id":-1,"login":"x"}"#, #"{"id":1,"login":null}"#] {
+      let invalid = GitHubAdapter(runner: .init { _, _, _ in .init(output: Data(value.utf8)) })
+      await #expect(throws: TataraError.self) { try await invalid.accountIdentifier(host: "example.test") }
+    }
+  }
+
+  @Test
   func `process error is visible`() async throws {
     let runner = CommandRunner { _, _, _ in CommandResult(error: "HTTP 401: gh auth login", status: 1) }
     await #expect(throws: TataraError(.authentication, detail: "gh: HTTP 401: gh auth login")) {

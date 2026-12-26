@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import Foundation
+import Serialization
+import SerializationJSON
 import TataraCore
 import TataraKit
 import TataraSystem
@@ -46,23 +48,24 @@ public struct GitHubAdapter: Sendable {
   }
 
   @concurrent
+  public func account(host: String) async throws -> (id: String, login: String) {
+    let result = try await runner.checked("gh", ["api", "--hostname", host, "user"])
+    let user = try decode(AccountDTO.self, result.output)
+    guard user.id > 0, !user.login.isEmpty, !user.login.contains(where: \.isWhitespace) else {
+      throw TataraError(.invalidResponse, detail: "Missing GitHub account identity.")
+    }
+    return (String(user.id), user.login)
+  }
+
+  @concurrent
   public func accountIdentifier(host: String) async throws -> String {
-    let value = try await runner.checked("gh", ["api", "--hostname", host, "user", "--jq", ".id"]).text
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !value.isEmpty, value.allSatisfy(\.isNumber) else { throw TataraError(
-      .invalidResponse,
-      detail: "Missing GitHub account identity.",
-    ) }
-    return value
+    try await account(host: host).id
   }
 
   @concurrent
   public func detectRepository(host: String? = nil) async throws -> RepositoryID {
-    struct Repository: Decodable { var nameWithOwner: String
-      var url: URL
-    }
     let output = try await runner.checked("gh", ["repo", "view", "--json", "nameWithOwner,url"])
-    let value = try decode(Repository.self, output.output)
+    let value = try decode(RepositoryDTO.self, output.output)
     guard let resolvedHost = value.url.host, host == nil || host?.lowercased() == resolvedHost.lowercased() else {
       throw TataraError(.invalidRepository, detail: "The current repository does not match --host. Pass --repo explicitly.")
     }
@@ -72,15 +75,6 @@ public struct GitHubAdapter: Sendable {
   /// Let gh resolve the current checkout, including fork tracking; verify its identity.
   @concurrent
   public func currentPullRequest(_ repository: RepositoryID) async throws -> ForgeItem {
-    struct Current: Decodable {
-      let number: Int
-      let title: String
-      let url: URL
-      let author: Author
-      let state: String
-      let isDraft: Bool
-      struct Author: Decodable { let login: String }
-    }
     let output: CommandResult
     do {
       output = try await runner.checked("gh", ["pr", "view", "--json", "number,title,url,author,state,isDraft"])
@@ -91,7 +85,7 @@ public struct GitHubAdapter: Sendable {
       // gh's branch finder reports a missing PR on stderr with the generic failure exit status.
       throw TataraError(.noCurrentPullRequest)
     }
-    let value = try decode(Current.self, output.output)
+    let value = try decode(CurrentDTO.self, output.output)
     guard
       value.number > 0,
       let state = ItemState(rawValue: value.state.lowercased()),
@@ -144,7 +138,7 @@ public struct GitHubAdapter: Sendable {
     if kind == .pullRequest, page == 1 {
       let result = try await firstPullPage(repository)
       try Task.checkCancellation()
-      try await cache.write(Self.metadataNamespace(repository), key, JSONEncoder().encode(result))
+      try await cache.write(Self.metadataNamespace(repository), key, TataraJSON.data(result))
       return result
     }
     let values = try await openItems(repository, kind: kind, page: page)
@@ -154,17 +148,12 @@ public struct GitHubAdapter: Sendable {
     )
     let result = ItemPage(items: items, nextPage: values.count == Self.listPageSize ? page + 1 : nil)
     try Task.checkCancellation()
-    try await cache.write(Self.metadataNamespace(repository), key, JSONEncoder().encode(result))
+    try await cache.write(Self.metadataNamespace(repository), key, TataraJSON.data(result))
     return result
   }
 
   @concurrent
   public func search(_ repository: RepositoryID, _ kind: ItemKind, _ query: String, _ page: Int) async throws -> ItemPage {
-    struct Results: Decodable {
-      let total_count: Int
-      let incomplete_results: Bool
-      let items: [ItemDTO]
-    }
     let key = Self.pageKey(kind, query, page)
     let q = "repo:\(repository.slug) is:\(kind == .pullRequest ? "pr" : "issue") \(query)"
     let output = try await runner.checked("gh", [
@@ -185,7 +174,7 @@ public struct GitHubAdapter: Sendable {
       "-f",
       "page=\(page)",
     ])
-    let result = try decode(Results.self, output.output)
+    let result = try decode(ResultsDTO.self, output.output)
     guard !result.incomplete_results, result.total_count <= 1000 else {
       throw TataraError(.incompleteResponse, detail: "Refine the search to at most 1,000 complete results.")
     }
@@ -206,7 +195,7 @@ public struct GitHubAdapter: Sendable {
       nextPage: page * 100 < result.total_count ? page + 1 : nil,
     )
     try Task.checkCancellation()
-    try await cache.write(Self.metadataNamespace(repository), key, JSONEncoder().encode(value))
+    try await cache.write(Self.metadataNamespace(repository), key, TataraJSON.data(value))
     return value
   }
 
@@ -218,7 +207,7 @@ public struct GitHubAdapter: Sendable {
     let values: [LabelDTO] = try await pages(repository, "labels")
     let result = values.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     try Task.checkCancellation()
-    try await cache.write(Self.metadataNamespace(repository), "labels", JSONEncoder().encode(result))
+    try await cache.write(Self.metadataNamespace(repository), "labels", TataraJSON.data(result))
     return result
   }
 
@@ -244,7 +233,7 @@ public struct GitHubAdapter: Sendable {
       let value: ItemDTO = try await get(repository, "issues/\(number)")
       let result = try await ItemDetail(item: value.model(repository, .issue), comments: comments.map(\.model))
       try Task.checkCancellation()
-      try await cache.write(Self.metadataNamespace(repository), key, JSONEncoder().encode(result))
+      try await cache.write(Self.metadataNamespace(repository), key, TataraJSON.data(result))
       return result
     }
     let value: PullRequestDTO = try await get(repository, "pulls/\(number)")
@@ -290,7 +279,7 @@ public struct GitHubAdapter: Sendable {
       metadata: .github(metadata),
     )
     try Task.checkCancellation()
-    try await cache.write(Self.metadataNamespace(repository), key, JSONEncoder().encode(result))
+    try await cache.write(Self.metadataNamespace(repository), key, TataraJSON.data(result))
     return result
   }
 
@@ -337,7 +326,7 @@ public struct GitHubAdapter: Sendable {
     let repository = submission.item.id.repository
     let number = submission.item.id.number
     let endpoint: String
-    let payload: Data
+    let payload: String
     if submission.item.kind == .pullRequest {
       let current: PullRequestDTO = try await get(repository, "pulls/\(number)")
       guard current.head.sha == submission.expectedHead else { throw TataraError(
@@ -365,7 +354,7 @@ public struct GitHubAdapter: Sendable {
           !comment.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { throw TataraError(.invalidResponse) }
         endpoint = "pulls/\(number)/comments"
-        payload = try JSONSerialization.data(withJSONObject: [
+        payload = try TataraJSON.text([
           "body": comment.body,
           "path": comment.path,
           "subject_type": "file",
@@ -378,16 +367,11 @@ public struct GitHubAdapter: Sendable {
             detail: "A single comment must contain exactly one inline comment and no review summary.",
           )
         }
-        let encoded = try JSONEncoder().encode(submission.comments[0])
-        guard var comment = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
-          throw TataraError(.invalidResponse, detail: "Could not encode the inline comment.")
-        }
-        comment["commit_id"] = current.head.sha
         endpoint = "pulls/\(number)/comments"
-        payload = try JSONSerialization.data(withJSONObject: comment)
+        payload = try TataraJSON.text(SubmittedComment(comment: submission.comments[0], commit: current.head.sha))
       } else {
         endpoint = "pulls/\(number)/reviews"
-        payload = try JSONEncoder().encode(ReviewPayload(
+        payload = try TataraJSON.text(ReviewPayload(
           body: submission.body,
           event: submission.event.rawValue,
           commitID: current.head.sha,
@@ -400,7 +384,7 @@ public struct GitHubAdapter: Sendable {
         detail: "Issues support comments, not pull request reviews.",
       ) }
       endpoint = "issues/\(number)/comments"
-      payload = try JSONEncoder().encode(CommentPayload(body: submission.body))
+      payload = try TataraJSON.text(CommentPayload(body: submission.body))
     }
     try await cache.invalidate(Self.metadataNamespace(repository))
     // The reviewed commit is part of the write itself. Never retry writes automatically.
@@ -416,7 +400,7 @@ public struct GitHubAdapter: Sendable {
         "--input",
         "-",
       ],
-      input: String(decoding: payload, as: UTF8.self),
+      input: payload,
     )
   }
 
@@ -464,14 +448,11 @@ public struct GitHubAdapter: Sendable {
         }
       }
       """
-    let payload = try JSONSerialization.data(withJSONObject: [
-      "query": query,
-      "variables": ["owner": repository.owner, "name": repository.name],
-    ])
+    let payload = try TataraJSON.text(GraphQLRequest(query: query, variables: ["owner": repository.owner, "name": repository.name]))
     let output = try await runner.checked(
       "gh",
       ["api", "--hostname", repository.host, "graphql", "--input", "-"],
-      input: String(decoding: payload, as: UTF8.self),
+      input: payload,
     )
     let response = try decode(PullListResponse.self, output.output)
     if let errors = response.errors, !errors.isEmpty {
@@ -484,7 +465,7 @@ public struct GitHubAdapter: Sendable {
     for value in page.nodes {
       var item = try value.model(repository)
       // Overflowing nested connections are completed from the full native REST record.
-      if value.labels.pageInfo.hasNextPage || value.assignees.pageInfo.hasNextPage || value.reviewRequests.pageInfo.hasNextPage {
+      if value.needsCompleteConnections {
         let full: ItemDTO = try await get(repository, "pulls/\(value.number)")
         let complete = full.model(repository, .pullRequest)
         guard
@@ -521,14 +502,11 @@ public struct GitHubAdapter: Sendable {
         additions deletions changedFiles commits { totalCount }
       }
       """
-    let payload = try JSONSerialization.data(withJSONObject: [
-      "query": query,
-      "variables": ["owner": repository.owner, "name": repository.name],
-    ])
+    let payload = try TataraJSON.text(GraphQLRequest(query: query, variables: ["owner": repository.owner, "name": repository.name]))
     let output = try await runner.checked(
       "gh",
       ["api", "--hostname", repository.host, "graphql", "--input", "-"],
-      input: String(decoding: payload, as: UTF8.self),
+      input: payload,
     )
     let response = try decode(SummaryResponse.self, output.output)
     if let errors = response.errors, !errors.isEmpty {
@@ -577,7 +555,7 @@ public struct GitHubAdapter: Sendable {
     }
   }
 
-  private func get<Value: Decodable>(_ repository: RepositoryID, _ endpoint: String) async throws -> Value {
+  private func get<Value: JSONDeserializable>(_ repository: RepositoryID, _ endpoint: String) async throws -> Value {
     let result = try await runner.checked(
       "gh",
       ["api", "--hostname", repository.host, "--method", "GET", "repos/\(repository.slug)/\(endpoint)"],
@@ -585,12 +563,12 @@ public struct GitHubAdapter: Sendable {
     return try decode(Value.self, result.output)
   }
 
-  private func pages<Value: Decodable>(_ repository: RepositoryID, _ endpoint: String) async throws -> [Value] {
+  private func pages<Value: JSONDeserializable>(_ repository: RepositoryID, _ endpoint: String) async throws -> [Value] {
     let values: [[Value]] = try await pageObjects(repository, endpoint)
     return values.flatMap(\.self)
   }
 
-  private func pageObjects<Value: Decodable>(_ repository: RepositoryID, _ endpoint: String) async throws -> [Value] {
+  private func pageObjects<Value: JSONDeserializable>(_ repository: RepositoryID, _ endpoint: String) async throws -> [Value] {
     let result = try await runner.checked(
       "gh",
       [
@@ -607,10 +585,10 @@ public struct GitHubAdapter: Sendable {
     return try decode([Value].self, result.output)
   }
 
-  private func decode<Value: Decodable>(_ type: Value.Type, _ data: Data) throws -> Value {
+  private func decode<Value: JSONDeserializable>(_ type: Value.Type, _ data: Data) throws -> Value {
     try Task.checkCancellation()
     let value: Value
-    do { value = try JSONDecoder().decode(type, from: data) }
+    do { value = try TataraJSON.decode(type, from: data) }
     catch { throw TataraError(.invalidResponse, detail: String(describing: error)) }
     try Task.checkCancellation()
     return value
@@ -618,32 +596,71 @@ public struct GitHubAdapter: Sendable {
 
 }
 
+@JSONDeserializable
+struct RepositoryDTO { var nameWithOwner: String
+  @DeserializeBy(URLString()) var url: URL
+}
+
+@JSONDeserializable
+struct CurrentDTO {
+  let number: Int
+  let title: String
+  @DeserializeBy(URLString()) let url: URL
+  let author: Author
+  let state: String
+  let isDraft: Bool
+  @JSONDeserializable
+  struct Author { let login: String }
+}
+
+@JSONDeserializable
+struct ResultsDTO {
+  let total_count: Int
+  let incomplete_results: Bool
+  let items: [ItemDTO]
+}
+
+@JSONDeserializable
+struct AccountDTO {
+  let id: Int
+  let login: String
+}
+
 // MARK: - UserDTO
 
-private struct UserDTO: Decodable { var login: String }
+@JSONDeserializable
+struct UserDTO { var login: String }
 
 // MARK: - LabelDTO
 
-private struct LabelDTO: Decodable { var name: String }
+@JSONDeserializable
+struct LabelDTO { var name: String }
 
 // MARK: - MilestoneDTO
 
-private struct MilestoneDTO: Decodable { var title: String }
+@JSONDeserializable
+struct MilestoneDTO { var title: String }
 
 // MARK: - TeamDTO
 
-private struct TeamDTO: Decodable { var slug: String }
+@JSONDeserializable
+struct TeamDTO { var slug: String }
 
 // MARK: - PullListResponse
 
-private struct PullListResponse: Decodable {
-  struct PageInfo: Decodable { var hasNextPage: Bool }
-  struct Page: Decodable { var nodes: [ListedPullDTO]
-    var pageInfo: PageInfo
+@JSONDeserializable
+struct PullListResponse {
+  @JSONDeserializable
+  struct PageInfo { var hasNextPage: Bool }
+  @JSONDeserializable
+  struct Page { var nodes: [PullSummaryDTO]
+    var pageInfo: PullListResponse.PageInfo
   }
 
-  struct Repository: Decodable { var pullRequests: Page }
-  struct Payload: Decodable { var repository: Repository? }
+  @JSONDeserializable
+  struct Repository { var pullRequests: PullListResponse.Page }
+  @JSONDeserializable
+  struct Payload { var repository: PullListResponse.Repository? }
 
   var data: Payload?
   var errors: [SummaryResponse.Failure]?
@@ -651,105 +668,20 @@ private struct PullListResponse: Decodable {
 
 // MARK: - ListConnection
 
-private struct ListConnection<Value: Decodable>: Decodable {
+@JSONDeserializable
+struct ListConnection<Value: JSONDeserializable> {
   var nodes: [Value]
   var pageInfo: PullListResponse.PageInfo
 }
 
-// MARK: - ListedPullDTO
-
-private struct ListedPullDTO: Decodable {
-
-  // MARK: Lifecycle
-
-  init(from decoder: any Decoder) throws {
-    summary = try PullSummaryDTO(from: decoder)
-    let values = try decoder.container(keyedBy: CodingKeys.self)
-    title = try values.decode(String.self, forKey: .title)
-    body = try values.decode(String.self, forKey: .body)
-    author = try values.decodeIfPresent(UserDTO.self, forKey: .author)
-    milestone = try values.decodeIfPresent(MilestoneDTO.self, forKey: .milestone)
-    labels = try values.decode(ListConnection<LabelDTO>.self, forKey: .labels)
-    assignees = try values.decode(ListConnection<UserDTO>.self, forKey: .assignees)
-    reviewRequests = try values.decode(ListConnection<Reviewer>.self, forKey: .reviewRequests)
-  }
-
-  // MARK: Internal
-
-  struct Reviewer: Decodable {
-    struct Identity: Decodable { var login: String?
-      var slug: String?
-    }
-
-    var requestedReviewer: Identity?
-  }
-
-  enum CodingKeys: String, CodingKey { case title, body, author, milestone, labels, assignees, reviewRequests }
-
-  let summary: PullSummaryDTO
-  let title: String
-  let body: String
-  let author: UserDTO?
-  let milestone: MilestoneDTO?
-  let labels: ListConnection<LabelDTO>
-  let assignees: ListConnection<UserDTO>
-  let reviewRequests: ListConnection<Reviewer>
-
-  var number: Int {
-    summary.number
-  }
-
-  func model(_ repository: RepositoryID) throws -> ForgeItem {
-    let path = summary.url.path.split(separator: "/")
-    guard
-      summary.url.host?.lowercased() == repository.host.lowercased(),
-      path.count == 4,
-      "\(path[0])/\(path[1])".lowercased() == repository.slug.lowercased(),
-      path[2] == "pull",
-      Int(path[3]) == number
-    else {
-      throw TataraError(.invalidResponse, detail: "The pull request page escaped its repository.")
-    }
-    return ForgeItem(
-      id: .init(repository: repository, number: number),
-      kind: .pullRequest,
-      title: title,
-      author: author?.login ?? "ghost",
-      body: body,
-      url: summary.url,
-      state: summary.state == "MERGED" ? .merged : summary.state == "OPEN" ? .open : .closed,
-      labels: labels.nodes.map(\.name),
-      isDraft: summary.isDraft,
-      github: .init(
-        createdAt: summary.createdAt,
-        updatedAt: summary.updatedAt,
-        closedAt: summary.closedAt,
-        mergedAt: summary.mergedAt,
-        assignees: assignees.nodes.map(\.login),
-        milestone: milestone?.title,
-        requestedReviewers: reviewRequests.nodes.compactMap { $0.requestedReviewer?.login },
-        requestedTeams: reviewRequests.nodes.compactMap { $0.requestedReviewer?.slug },
-        commentCount: summary.totalCommentsCount,
-        reviewDecision: summary.reviewDecision,
-        checksState: summary.statusCheckRollup?.state,
-        headOID: summary.headRefOid,
-        headBranch: summary.headRefName,
-        baseBranch: summary.baseRefName,
-        additions: summary.additions,
-        deletions: summary.deletions,
-        changedFiles: summary.changedFiles,
-        commits: summary.commits.totalCount,
-      ),
-    )
-  }
-
-}
-
 // MARK: - SummaryResponse
 
-private struct SummaryResponse: Decodable {
-  struct Payload: Decodable { var repository: [String: PullSummaryDTO?]? }
-  struct Failure: Decodable { var message: String }
+@JSONDeserializable
+struct SummaryResponse {
+  @JSONDeserializable
+  struct Payload { var repository: [String: PullSummaryDTO?]? }
+  @JSONDeserializable
+  struct Failure { var message: String }
 
   var data: Payload?
   var errors: [Failure]?
@@ -757,12 +689,15 @@ private struct SummaryResponse: Decodable {
 
 // MARK: - PullSummaryDTO
 
-private struct PullSummaryDTO: Decodable {
-  struct Rollup: Decodable { var state: GitHubItemSummary.ChecksState }
-  struct Count: Decodable { var totalCount: Int }
+@JSONDeserializable
+struct PullSummaryDTO {
+  @JSONDeserializable
+  struct Rollup { var state: GitHubItemSummary.ChecksState }
+  @JSONDeserializable
+  struct Count { var totalCount: Int }
 
   var number: Int
-  var url: URL
+  @DeserializeBy(URLString()) var url: URL
   var state: String
   var isDraft: Bool
   var createdAt: String
@@ -779,58 +714,107 @@ private struct PullSummaryDTO: Decodable {
   var deletions: Int
   var changedFiles: Int
   var commits: Count
+
+  // The first-page query also selects the fields below. The summary query intentionally omits them.
+  let title: String?
+  let body: String?
+  let author: UserDTO?
+  let milestone: MilestoneDTO?
+  let labels: ListConnection<LabelDTO>?
+  let assignees: ListConnection<UserDTO>?
+  let reviewRequests: ListConnection<Reviewer>?
+
+  var needsCompleteConnections: Bool {
+    labels?.pageInfo.hasNextPage == true || assignees?.pageInfo.hasNextPage == true || reviewRequests?.pageInfo.hasNextPage == true
+  }
+
+  @JSONDeserializable
+  struct Reviewer {
+    @JSONDeserializable
+    struct Identity { var login: String?
+      var slug: String?
+    }
+
+    var requestedReviewer: Identity?
+  }
+
+  func model(_ repository: RepositoryID) throws -> ForgeItem {
+    guard let title, let body, let labels, let assignees, let reviewRequests else {
+      throw TataraError(.incompleteResponse, detail: "Missing pull request list fields.")
+    }
+    let path = self.url.path.split(separator: "/")
+    guard
+      self.url.host?.lowercased() == repository.host.lowercased(),
+      path.count == 4,
+      "\(path[0])/\(path[1])".lowercased() == repository.slug.lowercased(),
+      path[2] == "pull",
+      Int(path[3]) == number
+    else {
+      throw TataraError(.invalidResponse, detail: "The pull request page escaped its repository.")
+    }
+    return ForgeItem(
+      id: .init(repository: repository, number: number),
+      kind: .pullRequest,
+      title: title,
+      author: author?.login ?? "ghost",
+      body: body,
+      url: self.url,
+      state: self.state == "MERGED" ? .merged : self.state == "OPEN" ? .open : .closed,
+      labels: labels.nodes.map(\.name),
+      isDraft: self.isDraft,
+      github: .init(
+        createdAt: self.createdAt,
+        updatedAt: self.updatedAt,
+        closedAt: self.closedAt,
+        mergedAt: self.mergedAt,
+        assignees: assignees.nodes.map(\.login),
+        milestone: milestone?.title,
+        requestedReviewers: reviewRequests.nodes.compactMap { $0.requestedReviewer?.login },
+        requestedTeams: reviewRequests.nodes.compactMap { $0.requestedReviewer?.slug },
+        commentCount: self.totalCommentsCount,
+        reviewDecision: self.reviewDecision,
+        checksState: self.statusCheckRollup?.state,
+        headOID: self.headRefOid,
+        headBranch: self.headRefName,
+        baseBranch: self.baseRefName,
+        additions: self.additions,
+        deletions: self.deletions,
+        changedFiles: self.changedFiles,
+        commits: self.commits.totalCount,
+      ),
+    )
+  }
+
 }
 
 // MARK: - ItemDTO
 
-private struct ItemDTO: Decodable {
-  struct PullMarker: Decodable {
-    enum CodingKeys: String, CodingKey { case mergedAt = "merged_at" }
-
-    var mergedAt: String?
+@JSONDeserializable
+struct ItemDTO {
+  @JSONDeserializable
+  struct PullMarker {
+    @SerializedName("merged_at") var mergedAt: String?
   }
 
-  enum CodingKeys: String, CodingKey {
-    case createdAt = "created_at"
-    case updatedAt = "updated_at"
-    case closedAt = "closed_at"
-    case requestedReviewers = "requested_reviewers"
-    case requestedTeams = "requested_teams"
-    case assignees
-    case milestone
-    case comments
-    case number
-    case title
-    case user
-    case body
-    case state
-    case labels
-    case draft
-    case base
-    case head
-    case htmlURL = "html_url"
-    case pullRequest = "pull_request"
-  }
-
-  var createdAt: String?
-  var updatedAt: String?
-  var closedAt: String?
+  @SerializedName("created_at") var createdAt: String?
+  @SerializedName("updated_at") var updatedAt: String?
+  @SerializedName("closed_at") var closedAt: String?
   var assignees: [UserDTO]?
   var milestone: MilestoneDTO?
-  var requestedReviewers: [UserDTO]?
-  var requestedTeams: [TeamDTO]?
+  @SerializedName("requested_reviewers") var requestedReviewers: [UserDTO]?
+  @SerializedName("requested_teams") var requestedTeams: [TeamDTO]?
   var comments: Int?
   var number: Int
   var title: String
   var user: UserDTO?
   var body: String?
-  var htmlURL: URL
+  @SerializedName("html_url") @DeserializeBy(URLString()) var htmlURL: URL
   var state: String
   var labels: [LabelDTO]
   var draft: Bool?
   var base: PullRequestDTO.Ref?
   var head: PullRequestDTO.Ref?
-  var pullRequest: PullMarker?
+  @SerializedName("pull_request") var pullRequest: PullMarker?
 
   func model(_ repository: RepositoryID, _ kind: ItemKind) -> ForgeItem {
     ForgeItem(
@@ -862,57 +846,35 @@ private struct ItemDTO: Decodable {
 
 // MARK: - PullRequestDTO
 
-private struct PullRequestDTO: Decodable {
-  struct Ref: Decodable { var sha: String
+@JSONDeserializable
+struct PullRequestDTO {
+  @JSONDeserializable
+  struct Ref { var sha: String
     var ref: String
     var label: String
   }
 
-  enum CodingKeys: String, CodingKey {
-    case createdAt = "created_at"
-    case updatedAt = "updated_at"
-    case closedAt = "closed_at"
-    case requestedReviewers = "requested_reviewers"
-    case requestedTeams = "requested_teams"
-    case assignees
-    case milestone
-    case comments
-    case number
-    case title
-    case user
-    case body
-    case state
-    case labels
-    case draft
-    case merged
-    case base
-    case head
-    case htmlURL = "html_url"
-    case changedFiles = "changed_files"
-    case mergeableState = "mergeable_state"
-  }
-
-  var createdAt: String?
-  var updatedAt: String?
-  var closedAt: String?
+  @SerializedName("created_at") var createdAt: String?
+  @SerializedName("updated_at") var updatedAt: String?
+  @SerializedName("closed_at") var closedAt: String?
   var assignees: [UserDTO]?
   var milestone: MilestoneDTO?
-  var requestedReviewers: [UserDTO]?
-  var requestedTeams: [TeamDTO]?
+  @SerializedName("requested_reviewers") var requestedReviewers: [UserDTO]?
+  @SerializedName("requested_teams") var requestedTeams: [TeamDTO]?
   var comments: Int?
   var number: Int
   var title: String
   var user: UserDTO?
   var body: String?
-  var htmlURL: URL
+  @SerializedName("html_url") @DeserializeBy(URLString()) var htmlURL: URL
   var state: String
   var labels: [LabelDTO]
   var draft: Bool
   var merged: Bool
   var base: Ref
   var head: Ref
-  var changedFiles: Int
-  var mergeableState: String?
+  @SerializedName("changed_files") var changedFiles: Int
+  @SerializedName("mergeable_state") var mergeableState: String?
 
   func model(_ repository: RepositoryID) -> ForgeItem {
     ForgeItem(
@@ -941,13 +903,10 @@ private struct PullRequestDTO: Decodable {
 
 // MARK: - FileDTO
 
-private struct FileDTO: Decodable {
-  enum CodingKeys: String, CodingKey { case filename, status, additions, deletions, patch
-    case previousFilename = "previous_filename"
-  }
-
+@JSONDeserializable
+struct FileDTO {
   var filename: String
-  var previousFilename: String?
+  @SerializedName("previous_filename") var previousFilename: String?
   var status: String
   var additions: Int
   var deletions: Int
@@ -967,19 +926,20 @@ private struct FileDTO: Decodable {
 
 // MARK: - CompareDTO
 
-private struct CompareDTO: Decodable {
-  struct Commit: Decodable { var sha: String }
-  enum CodingKeys: String, CodingKey { case mergeBaseCommit = "merge_base_commit" }
-
-  var mergeBaseCommit: Commit
+@JSONDeserializable
+struct CompareDTO {
+  @JSONDeserializable
+  struct Commit { var sha: String }
+  @SerializedName("merge_base_commit") var mergeBaseCommit: Commit
 }
 
 // MARK: - CommentDTO
 
-private struct CommentDTO: Decodable {
+@JSONDeserializable
+struct CommentDTO {
   var id: Int
   var node_id: String?
-  var html_url: URL?
+  @DeserializeBy(OptionalURLString()) var html_url: URL?
   var updated_at: String?
   var in_reply_to_id: Int?
   var user: UserDTO?
@@ -1019,27 +979,30 @@ private struct CommentDTO: Decodable {
 
 // MARK: - ReviewDTO
 
-private struct ReviewDTO: Decodable { var user: UserDTO?
+@JSONDeserializable
+struct ReviewDTO { var user: UserDTO?
   var state: String
 }
 
 // MARK: - ChecksDTO
 
-private struct ChecksDTO: Decodable {
-  struct Check: Decodable { var name: String
+@JSONDeserializable
+struct ChecksDTO {
+  @JSONDeserializable
+  struct Check { var name: String
     var status: String
     var conclusion: String?
   }
 
-  enum CodingKeys: String, CodingKey { case checkRuns = "check_runs" }
-
-  var checkRuns: [Check]
+  @SerializedName("check_runs") var checkRuns: [Check]
 }
 
 // MARK: - StatusDTO
 
-private struct StatusDTO: Decodable {
-  struct Status: Decodable { var context: String
+@JSONDeserializable
+struct StatusDTO {
+  @JSONDeserializable
+  struct Status { var context: String
     var state: String
   }
 
@@ -1048,25 +1011,25 @@ private struct StatusDTO: Decodable {
 
 // MARK: - ReviewPayload
 
-private struct ReviewPayload: Encodable {
-  enum CodingKeys: String, CodingKey { case body, event, comments
-    case commitID = "commit_id"
-  }
-
+@JSONSerializable
+struct ReviewPayload {
   var body: String
   var event: String
-  var commitID: String
+  @SerializedName("commit_id") var commitID: String
   var comments: [InlineComment]
 }
 
 // MARK: - CommentPayload
 
-private struct CommentPayload: Encodable { var body: String }
+@JSONSerializable
+struct CommentPayload { var body: String }
 
 // MARK: - CommentGraphQL
 
-private struct CommentGraphQL<Value: Decodable>: Decodable {
-  struct Failure: Decodable { var message: String }
+@JSONDeserializable
+struct CommentGraphQL<Value: JSONDeserializable> {
+  @JSONDeserializable
+  struct Failure { var message: String }
 
   var data: Value?
   var errors: [Failure]?
@@ -1074,9 +1037,12 @@ private struct CommentGraphQL<Value: Decodable>: Decodable {
 
 // MARK: - CommentNodePayload
 
-private struct CommentNodePayload: Decodable {
-  struct Parent: Decodable {
-    struct Repository: Decodable { var nameWithOwner: String }
+@JSONDeserializable
+struct CommentNodePayload {
+  @JSONDeserializable
+  struct Parent {
+    @JSONDeserializable
+    struct Repository { var nameWithOwner: String }
 
     var number: Int
     var locked: Bool
@@ -1084,10 +1050,14 @@ private struct CommentNodePayload: Decodable {
     var repository: Repository
   }
 
-  struct Node: Decodable {
-    struct Ref: Decodable { var id: String }
-    struct Group: Decodable {
-      struct Users: Decodable { var totalCount: Int }
+  @JSONDeserializable
+  struct Node {
+    @JSONDeserializable
+    struct Ref { var id: String }
+    @JSONDeserializable
+    struct Group {
+      @JSONDeserializable
+      struct Users { var totalCount: Int }
 
       var content: ReactionContent
       var viewerHasReacted: Bool
@@ -1097,12 +1067,12 @@ private struct CommentNodePayload: Decodable {
     var id: String
     var body: String
     var updatedAt: String
-    var url: URL
+    @DeserializeBy(URLString()) var url: URL
     var viewerCanUpdate: Bool
     var viewerDidAuthor: Bool
     var viewerCanDelete: Bool
     var viewerCanReact: Bool
-    var parent: Parent
+    var parent: CommentNodePayload.Parent
     var replyTo: Ref?
     var reactionGroups: [Group]
   }
@@ -1113,13 +1083,19 @@ private struct CommentNodePayload: Decodable {
 
 // MARK: - ThreadPayload
 
-private struct ThreadPayload: Decodable {
-  struct PageInfo: Decodable { var hasNextPage: Bool
+@JSONDeserializable
+struct ThreadPayload {
+  @JSONDeserializable
+  struct PageInfo { var hasNextPage: Bool
     var endCursor: String?
   }
 
-  struct Thread: Decodable {
-    struct Comments: Decodable { struct Node: Decodable { var id: String }
+  @JSONDeserializable
+  struct Thread {
+    @JSONDeserializable
+    struct Comments {
+      @JSONDeserializable
+      struct Node { var id: String }
 
       var nodes: [Node]
     }
@@ -1132,12 +1108,15 @@ private struct ThreadPayload: Decodable {
     var comments: Comments
   }
 
-  struct Connection: Decodable { var nodes: [Thread]
-    var pageInfo: PageInfo
+  @JSONDeserializable
+  struct Connection { var nodes: [ThreadPayload.Thread]
+    var pageInfo: ThreadPayload.PageInfo
   }
 
-  struct Pull: Decodable { var reviewThreads: Connection }
-  struct Repository: Decodable { var pullRequest: Pull? }
+  @JSONDeserializable
+  struct Pull { var reviewThreads: ThreadPayload.Connection }
+  @JSONDeserializable
+  struct Repository { var pullRequest: ThreadPayload.Pull? }
 
   var repository: Repository?
 }
@@ -1278,7 +1257,6 @@ extension GitHubAdapter {
       return
     }
     try await cache.invalidate(Self.metadataNamespace(repository))
-    let data = try JSONEncoder().encode(payload)
     _ = try await runner.checked("gh", [
       "api",
       "--hostname",
@@ -1288,10 +1266,7 @@ extension GitHubAdapter {
       "repos/\(repository.slug)/\(endpoint)",
       "--input",
       "-",
-    ], input: String(
-      decoding: data,
-      as: UTF8.self,
-    ))
+    ], input: TataraJSON.text(payload))
   }
 
   // MARK: Private
@@ -1345,16 +1320,16 @@ extension GitHubAdapter {
   }
 
   @concurrent
-  private func commentQuery<Value: Decodable>(
+  private func commentQuery<Value: JSONDeserializable>(
     _ repository: RepositoryID,
     _ query: String,
     variables: [String: String],
   ) async throws -> Value {
-    let input = try JSONSerialization.data(withJSONObject: ["query": query, "variables": variables])
+    let input = try TataraJSON.text(GraphQLRequest(query: query, variables: variables))
     let output = try await runner.checked(
       "gh",
       ["api", "--hostname", repository.host, "graphql", "--input", "-"],
-      input: String(decoding: input, as: UTF8.self),
+      input: input,
     )
     let response = try decode(CommentGraphQL<Value>.self, output.output)
     guard response.errors?.isEmpty != false, let value = response.data else {
@@ -1370,9 +1345,25 @@ extension GitHubAdapter {
 
 // MARK: - MutationAcknowledgement
 
-private struct MutationAcknowledgement: Decodable {
-  struct Node: Decodable { var id: String }
+@JSONDeserializable
+struct MutationAcknowledgement {
+  @JSONDeserializable
+  struct Node { var id: String }
 
   var subject: Node?
   var thread: Node?
+}
+
+@JSONSerializable
+struct GraphQLRequest {
+  let query: String
+  let variables: [String: String]
+}
+
+struct SubmittedComment: JSONSerializable {
+  let comment: InlineComment
+  let commit: String
+  func serialize(to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable) throws(SerializationError) {
+    try comment.serialize(to: serializer, commit: commit)
+  }
 }

@@ -1,5 +1,5 @@
 {
-  "originHash" : "9735f83e0973294dcd6438571416094942fde5e785c53ccf8082dc838f29ebf8",
+  "originHash" : "8d5570585cb92e9b7ec6a6b798720e44947200d5ed468fabeb52bb4bbaf6faf8",
   "pins" : [
     {
       "identity" : "h",
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/tayloraswift/swift-png",
       "state" : {
-        "revision" : "2d17c6c51c098628574c0383f1119892655a73a2",
-        "version" : "4.5.2"
+        "revision" : "f4a0a2149fe46789dfea35794911dee7b086aff2",
+        "version" : "4.5.3"
       }
     },
     {
@@ -33,8 +33,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/migueldeicaza/SwiftTerm",
       "state" : {
-        "revision" : "a183c15b52858530a17de57dcc72b93eeebc9857",
-        "version" : "1.99.2"
+        "revision" : "2ac12e98beadedc67cd56e622285a38f369075b8",
+        "version" : "1.99.6"
       }
     }
   ],

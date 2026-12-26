@@ -4,6 +4,7 @@
 import CryptoKit
 import Foundation
 import SQLiteData
+import TataraCore
 import TataraKit
 
 // MARK: - CacheEntry
@@ -78,7 +79,7 @@ public actor PersistentCache {
   private let now: @Sendable () -> Date
 
   private func identifier(_ namespace: String, _ key: String) throws -> String {
-    try SHA256.hash(data: JSONEncoder().encode([namespace, key])).map { String(format: "%02x", $0) }.joined()
+    try SHA256.hash(data: TataraJSON.data([namespace, key])).map { String(format: "%02x", $0) }.joined()
   }
 
   private func read(namespace: String, key: String, maximumAge: Double?) async throws -> Data? {

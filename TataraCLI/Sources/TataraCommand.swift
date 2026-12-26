@@ -186,7 +186,7 @@ struct Launch: AsyncParsableCommand {
     let environment = [
       "TATARA_RUNTIME": plugin.path,
       "TATARA_BACKEND": executable.path,
-      "TATARA_OPEN": String(decoding: try JSONEncoder().encode(RPCValue.object(options)), as: UTF8.self),
+      "TATARA_OPEN": try TataraJSON.text(RPCValue.object(options)),
     ]
     for (name, value) in environment {
       guard setenv(name, value, 1) == 0 else { throw TataraError(

@@ -49,15 +49,8 @@ public enum AnalysisValue: Equatable, Sendable, Codable {
   }
 
   public var integer: Int? {
-    if
-      case .number(let v) = self,
-      v.isFinite,
-      v >= Double(Int.min),
-      v < Double(Int.max)
-    {
-      return Int(v)
-    }
-    return nil
+    guard case .number(let value) = self, abs(value) <= 9_007_199_254_740_991 else { return nil }
+    return Int(exactly: value)
   }
 
   public var boolean: Bool? {

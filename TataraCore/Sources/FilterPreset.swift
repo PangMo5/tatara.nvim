@@ -2,9 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import Foundation
+import Serialization
+import SerializationJSON
 
 // MARK: - FilterPreset
 
+@JSONSerializable
+@JSONDeserializable
 public struct FilterPreset: Codable, Equatable, Sendable, Identifiable {
 
   // MARK: Lifecycle
@@ -50,13 +54,20 @@ public enum LabelQuery {
 
   // MARK: Public
 
+  public static func labels(in query: String) -> [String] {
+    tokens(query).compactMap { token in
+      guard token.raw.hasPrefix("label:") else { return nil }
+      return String(token.decoded.dropFirst("label:".count))
+    }
+  }
+
   public static func contains(_ label: String, in query: String) -> Bool {
-    tokens(query).contains { $0.raw.hasPrefix("label:") && $0.decoded == "label:" + label }
+    labels(in: query).contains(label)
   }
 
   public static func toggling(_ label: String, in query: String) -> String {
     let words = tokens(query)
-    if contains(label, in: query) {
+    if words.contains(where: { $0.raw.hasPrefix("label:") && $0.decoded == "label:" + label }) {
       return words.filter { !($0.raw.hasPrefix("label:") && $0.decoded == "label:" + label) }.map(\.raw).joined(separator: " ")
     }
     let escaped = label.replacing("\\", with: "\\\\").replacing("\"", with: "\\\"")

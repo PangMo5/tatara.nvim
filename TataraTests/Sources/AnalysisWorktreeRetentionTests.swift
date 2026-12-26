@@ -97,6 +97,19 @@ struct AnalysisWorktreeRetentionTests {
     #expect(FileManager.default.fileExists(atPath: checkout.path))
   }
 
+  @Test
+  func `an open nested file protects an expired checkout until it closes`() async throws {
+    let fixture = try await Fixture.create()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let checkout = try await fixture.prepare(0, policy: .init(enabled: false)).directory
+    let handle = try FileHandle(forReadingFrom: checkout.appendingPathComponent("Sources/Foo.swift"))
+    try await fixture.prune(.init(idleSeconds: 0, minFreeBytes: 0))
+    #expect(FileManager.default.fileExists(atPath: checkout.path))
+    try handle.close()
+    try await fixture.prune(.init(idleSeconds: 0, minFreeBytes: 0))
+    #expect(!FileManager.default.fileExists(atPath: checkout.path))
+  }
+
   // MARK: Private
 
   private struct Fixture: Sendable {
@@ -130,7 +143,9 @@ struct AnalysisWorktreeRetentionTests {
           "https://github.com/owner/retention-fixture.git",
         ])
         try Data("*.cache\n".utf8).write(to: source.appendingPathComponent(".gitignore"))
-        _ = try await runner.checked("git", ["-C", source.path, "add", ".gitignore"])
+        try FileManager.default.createDirectory(at: source.appendingPathComponent("Sources"), withIntermediateDirectories: true)
+        try Data("struct Foo {}".utf8).write(to: source.appendingPathComponent("Sources/Foo.swift"))
+        _ = try await runner.checked("git", ["-C", source.path, "add", ".gitignore", "Sources/Foo.swift"])
         for index in 0 ..< 4 {
           _ = try await runner.checked("git", [
             "-C",

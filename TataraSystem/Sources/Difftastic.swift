@@ -46,7 +46,7 @@ public actor Difftastic {
       try Task.checkCancellation()
       engineVersion = version
     }
-    let key = try String(decoding: JSONEncoder().encode([
+    let key = try TataraJSON.text([
       request.repository.forge.rawValue,
       request.repository.description,
       request.revision.mergeBase,
@@ -57,7 +57,7 @@ public actor Difftastic {
       "json:context-3:strip-cr-off:full-alignment-v1:graph-\(request.graphLimit)",
       request.revealing.map { "reveal:\($0.side.rawValue):\($0.line)" } ?? "",
       engineVersion ?? "",
-    ]), as: UTF8.self)
+    ])
     if var cached = renders[key] {
       access += 1
       cached.access = access
@@ -102,7 +102,7 @@ public actor Difftastic {
   @concurrent
   private static func decodeCached(_ data: Data) async throws -> ReviewDiff {
     try Task.checkCancellation()
-    let document = try JSONDecoder().decode(ReviewDiff.self, from: data)
+    let document = try TataraJSON.decode(ReviewDiff.self, from: data)
     try Task.checkCancellation()
     return document
   }
@@ -176,7 +176,7 @@ public actor Difftastic {
       )
     }
     try Task.checkCancellation()
-    let data = try JSONEncoder().encode(document)
+    let data = try TataraJSON.data(document)
     try Task.checkCancellation()
     return (document, data)
   }

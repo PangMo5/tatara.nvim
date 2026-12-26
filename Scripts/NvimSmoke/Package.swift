@@ -4,9 +4,9 @@
 import PackageDescription
 let package = Package(
   name: "TataraNvimSmoke",
-  platforms: [.macOS(.v15)],
+  platforms: [.macOS(.v27)],
   products: [.executable(name: "tatara-nvim-smoke", targets: ["Smoke"])],
-  dependencies: [.package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.2")],
+  dependencies: [.package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.6")],
   targets: [.executableTarget(
     name: "Smoke",
     dependencies: [.product(name: "SwiftTerm", package: "SwiftTerm")],

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 PangMo5 and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import Serialization
+import SerializationJSON
 import TataraCore
 
 // MARK: - ContentSearchMode
@@ -39,6 +41,7 @@ public struct FileContentDocument: Equatable, Codable, Sendable {
 
 // MARK: - FileContentHit
 
+@JSONSerializable
 public struct FileContentHit: Equatable, Codable, Sendable {
   public init(location: SourceLocation, excerpt: String, ranges: [Range<Int>], column: Int = 0) {
     self.location = location

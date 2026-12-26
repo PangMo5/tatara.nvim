@@ -2,9 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import Foundation
+import Serialization
+import SerializationJSON
 
 // MARK: - SourceLocation
 
+@JSONSerializable
+@JSONDeserializable
 public struct SourceLocation: Hashable, Codable, Sendable {
   public init(path: String, line: Int, side: InlineComment.Side) {
     self.path = path

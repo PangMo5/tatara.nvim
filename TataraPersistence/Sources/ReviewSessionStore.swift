@@ -117,10 +117,8 @@ public actor ReviewSessionStore {
       let row = try SavedReviewSession.where { $0.id.eq(key) }.fetchOne(db)
       var state = try row.map { try Self.decode($0.payload) } ?? ReviewSessionState()
       try change.apply(to: &state)
-      let encoder = JSONEncoder()
-      encoder.outputFormatting = [.sortedKeys]
-      let payload = try encoder.encode(state)
-      guard payload.count <= 10 * 1024 * 1024 else { throw TataraError(.unavailable, detail: "The saved review exceeds 10 MiB.") }
+      let payload = try TataraJSON.text(state)
+      guard payload.utf8.count <= 10 * 1024 * 1024 else { throw TataraError(.unavailable, detail: "The saved review exceeds 10 MiB.") }
       if row == nil {
         guard try SavedReviewSession.where({ $0.owner.eq(owner) }).fetchCount(db) < 128 else {
           throw TataraError(
@@ -129,7 +127,7 @@ public actor ReviewSessionStore {
           )
         }
       }
-      let encodedIdentity = String(decoding: try encoder.encode(identity), as: UTF8.self)
+      let encodedIdentity = try TataraJSON.text(identity)
       try SavedReviewSession.upsert { SavedReviewSession(
         id: key,
         owner: owner,
@@ -138,7 +136,7 @@ public actor ReviewSessionStore {
         draftCount: state.drafts.count,
         reviewedCount: state.reviewedFiles.count,
         excerpt: String(state.summary.prefix(160)),
-        payload: String(decoding: payload, as: UTF8.self),
+        payload: payload,
         updatedAt: Date().timeIntervalSince1970,
       ) }.execute(db)
       return state
@@ -166,7 +164,7 @@ public actor ReviewSessionStore {
         .fetchAll(db).map { row in
           SavedReviewSummary(
             id: row.id,
-            identity: try JSONDecoder().decode(ReviewSessionIdentity.self, from: Data(row.identity.utf8)),
+            identity: try TataraJSON.decode(ReviewSessionIdentity.self, from: row.identity),
             updatedAt: row.updatedAt,
             drafts: row.draftCount,
             reviewed: row.reviewedCount,
@@ -209,7 +207,7 @@ public actor ReviewSessionStore {
     let owner = Self.owner(visit.identity)
     let repository = visit.identity.repository.description
     let number = visit.identity.number
-    let payload = String(decoding: try JSONEncoder().encode(visit), as: UTF8.self)
+    let payload = try TataraJSON.text(visit)
     try await database.write { db in
       try #sql("""
         INSERT INTO "recentReviewVisits" ("owner", "repository", "number", "visitedAt", "payload")
@@ -235,7 +233,7 @@ public actor ReviewSessionStore {
     return try await database.read { db in
       try RecentReviewVisit.where { $0.owner.eq(owner) && $0.repository.eq(name) }
         .order { $0.visitedAt.desc() }
-        .fetchAll(db).map { try JSONDecoder().decode(ReviewVisit.self, from: Data($0.payload.utf8)) }
+        .fetchAll(db).map { try TataraJSON.decode(ReviewVisit.self, from: $0.payload) }
     }
   }
 
@@ -245,7 +243,7 @@ public actor ReviewSessionStore {
 
   private static func decode(_ payload: String) throws -> ReviewSessionState {
     guard payload.utf8.count <= 10 * 1024 * 1024 else { throw TataraError(.invalidResponse) }
-    let state = try JSONDecoder().decode(ReviewSessionState.self, from: Data(payload.utf8))
+    let state = try TataraJSON.decode(ReviewSessionState.self, from: payload)
     try state.validate()
     return state
   }
@@ -259,6 +257,7 @@ public actor ReviewSessionStore {
   }
 
   private static func key(_ identity: ReviewSessionIdentity) throws -> String {
+    // Existing review IDs are hashes of the exact sorted Foundation encoding.
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     return SHA256.hash(data: try encoder.encode(identity)).map { String(format: "%02x", $0) }.joined()

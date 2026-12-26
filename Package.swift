@@ -4,8 +4,8 @@
 
 import PackageDescription
 
-let macOSDeploymentTarget = "15.0"
-let macOSSDKVersion = "27.2"
+let macOSDeploymentTarget = "27.0"
+let macOSSDKVersion = "27.3"
 let swiftSettings: [SwiftSetting] = [.defaultIsolation(nil)]
 /// Record the pinned SDK independently of the linker's inherited SDKROOT.
 let linkerSettings: [LinkerSetting] = [.unsafeFlags([
@@ -19,40 +19,43 @@ let linkerSettings: [LinkerSetting] = [.unsafeFlags([
   macOSSDKVersion,
 ])]
 
+let serialization: [Target.Dependency] = [.product(name: "Serialization", package: "swift-serialization"), .product(name: "SerializationJSON", package: "swift-serialization")]
+
 let package = Package(
   name: "tatara.nvim",
   platforms: [.macOS(macOSDeploymentTarget)],
   products: [.executable(name: "tatara", targets: ["TataraCLI"])],
   dependencies: [
+    .package(url: "https://github.com/swiftlang/swift-serialization.git", .upToNextMinor(from: "0.1.2")),
     .package(url: "https://github.com/apple/swift-argument-parser", from: "1.8.2"),
-    .package(url: "https://github.com/swiftlang/swift-subprocess", from: "1.0.2"),
-    .package(url: "https://github.com/pointfreeco/sqlite-data", from: "1.12.1"),
+    .package(url: "https://github.com/swiftlang/swift-subprocess", from: "1.0.3"),
+    .package(url: "https://github.com/pointfreeco/sqlite-data", from: "1.13.0"),
   ],
   targets: [
     .binaryTarget(name: "TataraFFF", path: "ThirdParty/FFFBridge/TataraFFF.xcframework"),
-    .target(name: "TataraCore", dependencies: ["TataraFFF"], path: "TataraCore/Sources", swiftSettings: swiftSettings),
-    .target(name: "TataraKit", dependencies: ["TataraCore"], path: "TataraKit/Sources", swiftSettings: swiftSettings),
+    .target(name: "TataraCore", dependencies: serialization + ["TataraFFF"], path: "TataraCore/Sources", swiftSettings: swiftSettings),
+    .target(name: "TataraKit", dependencies: serialization + ["TataraCore"], path: "TataraKit/Sources", swiftSettings: swiftSettings),
     .target(
       name: "TataraSystem",
-      dependencies: ["TataraCore", "TataraKit", .product(name: "Subprocess", package: "swift-subprocess")],
+      dependencies: serialization + ["TataraCore", "TataraKit", .product(name: "Subprocess", package: "swift-subprocess")],
       path: "TataraSystem/Sources",
       swiftSettings: swiftSettings,
     ),
     .target(
       name: "TataraGitHub",
-      dependencies: ["TataraCore", "TataraKit", "TataraSystem"],
+      dependencies: serialization + ["TataraCore", "TataraKit", "TataraSystem"],
       path: "TataraGitHub/Sources",
       swiftSettings: swiftSettings,
     ),
     .target(
       name: "TataraPersistence",
-      dependencies: ["TataraCore", "TataraKit", .product(name: "SQLiteData", package: "sqlite-data")],
+      dependencies: serialization + ["TataraCore", "TataraKit", .product(name: "SQLiteData", package: "sqlite-data")],
       path: "TataraPersistence/Sources",
       swiftSettings: swiftSettings,
     ),
     .target(
       name: "TataraBridge",
-      dependencies: ["TataraCore", "TataraKit", "TataraSystem", "TataraGitHub", "TataraPersistence"],
+      dependencies: serialization + ["TataraCore", "TataraKit", "TataraSystem", "TataraGitHub", "TataraPersistence"],
       path: "TataraBridge/Sources",
       swiftSettings: swiftSettings,
     ),
@@ -70,7 +73,7 @@ let package = Package(
     ),
     .testTarget(
       name: "TataraTests",
-      dependencies: ["TataraCore", "TataraKit", "TataraSystem", "TataraGitHub", "TataraPersistence", "TataraBridge"],
+      dependencies: serialization + ["TataraCore", "TataraKit", "TataraSystem", "TataraGitHub", "TataraPersistence", "TataraBridge"],
       path: "TataraTests/Sources",
       swiftSettings: swiftSettings,
       linkerSettings: linkerSettings,

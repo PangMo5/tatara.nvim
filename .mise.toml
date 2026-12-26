@@ -1,16 +1,26 @@
 [tools]
 neovim = "nightly"
-stylua = "2.3.1"
-rust = "1.99.1"
-swiftformat = "0.64.5"
-"aqua:cli/cli" = "2.103.3"
+stylua = "2.7.0"
+rust = "1.101.0"
+"aqua:cli/cli" = "2.108.0"
 "aqua:Wilfred/difftastic" = "0.72.0"
-"aqua:jj-vcs/jj" = "0.46.0"
+"aqua:jj-vcs/jj" = "0.48.0"
 "aqua:gitleaks/gitleaks" = "8.30.1"
-uv = "0.13.7"
+uv = "0.14.0"
+
+# Match the SwiftFormat build pinned by Airbnb's style guide.
+[tools."http:airbnb-swiftformat"]
+version = "2026-12-17"
+url = "https://github.com/calda/SwiftFormat-nightly/releases/download/2026-12-17/swiftformat.artifactbundle.zip"
+checksum = "sha256:b534fd20f978a73fd807bcfc4dd7f9bd59a4a8fd2f5db6cbde0a68a9287056f7"
+bin_path = "swiftformat.artifactbundle/swiftformat-2026-12-17-macos/bin"
+
+[tools."http:airbnb-swiftformat".platforms]
+linux-x64 = { bin_path = "swiftformat.artifactbundle/swiftformat-2026-12-17-linux-gnu/bin", bin = "swiftformat_linux", rename_exe = "swiftformat" }
+linux-arm64 = { bin_path = "swiftformat.artifactbundle/swiftformat-2026-12-17-linux-gnu/bin", bin = "swiftformat_linux_aarch64", rename_exe = "swiftformat" }
 
 [env]
-DEVELOPER_DIR = "{{ env.DEVELOPER_DIR | default(value='/Applications/Xcode-27.2.0.app/Contents/Developer') }}"
+DEVELOPER_DIR = "{{ env.DEVELOPER_DIR | default(value='/Applications/Xcode-27.3.0.app/Contents/Developer') }}"
 SDKROOT = "{{ exec(command='xcrun --sdk macosx --show-sdk-path') | trim }}"
 
 [tasks.toolchain]

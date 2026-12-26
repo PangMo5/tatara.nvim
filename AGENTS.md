@@ -4,7 +4,7 @@
 
 - Write repository guidance, documentation, commits and source comments in English. User-facing copy belongs in `SharedResources/Localizable.xcstrings`, with complete en, ko, ja, zh-Hans and zh-Hant entries.
 - `Package.swift` and `Package.resolved` are authoritative. Use SwiftPM through mise; no generated Xcode project is needed. Run `swift Scripts/Tatara.swift localizations` after catalog edits; never edit generated tables directly.
-- The Swift backend supports macOS 15+, Swift 6 strict concurrency and the pinned Xcode/SDK. Preserve `dev.PangMo5.tatara`, explicit Mach-O deployment/SDK fields, signing and the bundled `libswiftCompatibilitySpan.dylib` runtime.
+- The Swift backend supports macOS 27+, Swift 6 strict concurrency and the pinned Xcode/SDK. Preserve `dev.PangMo5.tatara`, explicit Mach-O deployment/SDK fields, signing and the bundled `libswiftCompatibilitySpan.dylib` runtime.
 - Write project automation in Swift. Use Swift Testing for backend tests and real Neovim for editor integration tests. Verify nonzero executed test counts and the installed Release runtime.
 
 ## Architecture

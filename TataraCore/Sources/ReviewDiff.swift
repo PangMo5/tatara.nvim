@@ -2,9 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import Foundation
+import Serialization
+import SerializationJSON
 
 // MARK: - ReviewDiffLine
 
+@JSONSerializable
+@JSONDeserializable
 public struct ReviewDiffLine: Equatable, Codable, Sendable {
   public init(number: Int, spans: [DiffSpan]) {
     self.number = number
@@ -17,6 +21,8 @@ public struct ReviewDiffLine: Equatable, Codable, Sendable {
 
 // MARK: - ReviewDiffRow
 
+@JSONSerializable
+@JSONDeserializable
 public struct ReviewDiffRow: Equatable, Codable, Sendable {
 
   // MARK: Lifecycle
@@ -58,6 +64,8 @@ public struct ReviewDiffRow: Equatable, Codable, Sendable {
 
 // MARK: - ReviewDiff
 
+@JSONSerializable
+@JSONDeserializable
 public struct ReviewDiff: Equatable, Codable, Sendable {
 
   // MARK: Lifecycle
@@ -105,23 +113,7 @@ public struct ReviewDiff: Equatable, Codable, Sendable {
     revealing: SourceLocation? = nil,
   ) throws -> Self {
     try Task.checkCancellation()
-    struct Change: Decodable { let start: Int
-      let end: Int
-      let content: String
-      let highlight: String
-    }
-    struct Side: Decodable { let line_number: Int
-      let changes: [Change]
-    }
-    struct Row: Decodable { let lhs: Side?
-      let rhs: Side?
-    }
-    struct File: Decodable { let aligned_lines: [[Int?]]?
-      let chunks: [[Row]]?
-      let language: String
-      let status: String
-    }
-    let file = try JSONDecoder().decode(File.self, from: data)
+    let file = try TataraJSON.decode(DifftasticFile.self, from: data)
     func sourceLines(_ source: String) -> [String] {
       guard !source.isEmpty else { return [] }
       var lines = source.components(separatedBy: "\n")
@@ -168,8 +160,8 @@ public struct ReviewDiff: Equatable, Codable, Sendable {
     guard file.status == "changed", let alignment = file.aligned_lines, let chunks = file.chunks else {
       throw TataraError(.invalidResponse, detail: "Unsupported difftastic JSON schema: missing source alignment.")
     }
-    var oldChanges = [Int: [Change]]()
-    var newChanges = [Int: [Change]]()
+    var oldChanges = [Int: [DifftasticFile.Change]]()
+    var newChanges = [Int: [DifftasticFile.Change]]()
     for chunk in chunks {
       for row in chunk {
         if let side = row.lhs {
@@ -180,7 +172,7 @@ public struct ReviewDiff: Equatable, Codable, Sendable {
         }
       }
     }
-    func line(_ number: Int?, source: [String], changes: [Int: [Change]], color: Int) throws -> ReviewDiffLine? {
+    func line(_ number: Int?, source: [String], changes: [Int: [DifftasticFile.Change]], color: Int) throws -> ReviewDiffLine? {
       guard let number else { return nil }
       // The alignment may include one trailing EOF row; it is not an anchor.
       guard number >= 0, number <= source.count else { throw TataraError(
@@ -192,7 +184,7 @@ public struct ReviewDiff: Equatable, Codable, Sendable {
       let bytes = Array(text.utf8)
       var spans = [DiffSpan]()
       var offset = 0
-      var previous: Change?
+      var previous: DifftasticFile.Change?
       for change in (changes[number] ?? []).sorted(by: { $0.start < $1.start }) {
         // The same changed token can appear in the context of multiple Difftastic chunks.
         let duplicate = previous?.start == change.start && previous?.end == change.end &&
@@ -331,4 +323,32 @@ public struct ReviewDiff: Equatable, Codable, Sendable {
     return nil
   }
 
+}
+
+@JSONDeserializable
+struct DifftasticFile {
+  @JSONDeserializable
+  struct Change {
+    let start: Int
+    let end: Int
+    let content: String
+    let highlight: String
+  }
+
+  @JSONDeserializable
+  struct Side {
+    let line_number: Int
+    let changes: [DifftasticFile.Change]
+  }
+
+  @JSONDeserializable
+  struct Row {
+    let lhs: DifftasticFile.Side?
+    let rhs: DifftasticFile.Side?
+  }
+
+  let aligned_lines: [[Int?]]?
+  let chunks: [[Row]]?
+  let language: String
+  let status: String
 }

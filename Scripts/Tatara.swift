@@ -205,9 +205,9 @@ func notices(check: Bool) throws {
   try parts += [
     "## Swift compatibility runtime",
     "",
-    "Source: https://github.com/swiftlang/swift/blob/swift-6.4.2-RELEASE/LICENSE.txt",
+    "Source: https://github.com/swiftlang/swift/blob/swift-6.4.4-RELEASE/LICENSE.txt",
     "",
-    "The pinned Swift 6.4.2 toolchain supplies libswiftCompatibilitySpan.dylib. Installation and release archives include it alongside the executable when required.",
+    "The pinned Swift 6.4.4 toolchain supplies libswiftCompatibilitySpan.dylib. Installation and release archives include it alongside the executable when required.",
     "",
     "~~~~text",
     read(path("ThirdParty/SwiftRuntime.txt")).trimmingCharacters(in: .whitespacesAndNewlines),
@@ -309,11 +309,11 @@ func toolchain(requiresReleaseBuild: Bool = false) throws {
   print(xcode, terminator: "")
   print(compiler, terminator: "")
   print("macOS SDK: \(sdk)", terminator: "")
-  try require(xcode.hasPrefix("Xcode 27.2\n"), "Tatara requires Xcode 27.2. Select it with DEVELOPER_DIR.")
-  try require(compiler.contains("Swift version 6.4.2"), "Tatara requires the Xcode 27.2 Swift 6.4.2 compiler.")
-  try require(sdk.trimmingCharacters(in: .whitespacesAndNewlines) == "27.2", "Tatara requires the macOS 27.2 SDK.")
+  try require(xcode.hasPrefix("Xcode 27.3\n"), "Tatara requires Xcode 27.3. Select it with DEVELOPER_DIR.")
+  try require(compiler.contains("Swift version 6.4.4"), "Tatara requires the Xcode 27.3 Swift 6.4.4 compiler.")
+  try require(sdk.trimmingCharacters(in: .whitespacesAndNewlines) == "27.3", "Tatara requires the macOS 27.3 SDK.")
   if requiresReleaseBuild {
-    try require(xcode.contains("Build version 27B52"), "Binary releases require the stable Xcode 27.2 build 27B52.")
+    try require(xcode.contains("Build version 27C47"), "Binary releases require the stable Xcode 27.3 build 27C47.")
   }
   let sdkRoot = try run("xcrun", ["--sdk", "macosx", "--show-sdk-path"], capture: true)
     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -328,7 +328,7 @@ func buildArguments(_ configuration: String, architecture: String? = nil) throws
   var args = ["--configuration", configuration]
   if let architecture {
     try require(["arm64", "x86_64"].contains(architecture), "Unsupported architecture: \(architecture)")
-    // Preserve each dependency's deployment target; the root manifest owns macOS 15.
+    // Preserve each dependency's deployment target; the root manifest owns macOS 27.
     args += ["--arch", architecture]
   }
   return args
@@ -375,7 +375,7 @@ func validateBuildMetadata(_ binary: URL) throws {
 }
 
 func build(_ configuration: String, architecture: String? = nil) throws {
-  try toolchain()
+  try toolchain(requiresReleaseBuild: configuration.lowercased() == "release")
   try localizations(check: true)
   let args = try buildArguments(configuration, architecture: architecture)
   try run("swift", ["build", "--force-resolved-versions", "--product", "tatara"] + args)
@@ -534,7 +534,7 @@ do {
   let command = arguments.first ?? "build"
   let args = Array(arguments.dropFirst())
   switch command {
-  case "toolchain": try toolchain()
+  case "toolchain": try toolchain(requiresReleaseBuild: args.contains("--release"))
 
   case "resolve":
     try run("swift", ["package", "resolve"])
@@ -548,7 +548,7 @@ do {
     try run("swiftformat", sourcePaths + ["--cache", "ignore"])
     try run("stylua", ["build.lua", "lazy.lua", "lua", "plugin", "tests/nvim"])
 
-  case "build": try localizations(check: true)
+  case "build":
     try build(args.first ?? "release", architecture: environment["ARCH"])
 
   case "install-local": try installLocal(
@@ -568,7 +568,7 @@ do {
     try run("swift", ["Scripts/FFF.swift", "--check"])
     try localizations(check: true)
     try notices(check: true)
-    try run("uvx", ["--from", "reuse[charset-normalizer]==6.2.0", "reuse", "lint"])
+    try run("uvx", ["--from", "reuse[charset-normalizer]==6.3.0", "reuse", "lint"])
 
   case "nvim-ui-audit",
        "nvim-smoke",
@@ -589,6 +589,7 @@ do {
       if vim.env.TATARA_TEST_MARKVIEW_RTP then vim.opt.rtp:append(vim.env.TATARA_TEST_MARKVIEW_RTP) end
       """
     for test in [
+      "rpc",
       "startup",
       "integration",
       "graph_limit",

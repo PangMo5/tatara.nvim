@@ -108,6 +108,8 @@ struct BackendTests {
       _ = try await backend.call("draft.add", params(detail, extra: ["comment": try comment()]))
       let preview = try await backend.call("review.preview", params(detail, extra: ["body": .string("Review summary")]))
       #expect(preview["preview"]?["number"]?.integer == 42)
+      #expect(preview["preview"]?["mergeBase"] == detail["revision"]?["mergeBase"])
+      #expect(preview["preview"]?["account"]?.string == "demo")
       #expect(preview["preview"]?["body"]?.string == "Review summary")
       #expect(preview["preview"]?["comments"]?.array?.count == 1)
       _ = try await backend.call("refresh", .object([:]))
@@ -164,6 +166,23 @@ struct BackendTests {
         Issue.record("A changed source checkout was accepted.")
       } catch let error as TataraError { #expect(error.code == .revisionChanged) }
       #expect(try String(contentsOfFile: path, encoding: .utf8) == "Modified managed source\n")
+      await backend.close()
+    } catch { await backend.close()
+      throw error
+    }
+  }
+
+  @Test
+  func `returning to the editor releases preview tokens without a write`() async throws {
+    let (backend, detail) = try await session()
+    do {
+      for _ in 0 ..< 20 {
+        let preview = try await backend.call("review.preview", params(detail, extra: ["body": .string("Test")]))
+        let id = try #require(preview["id"]?.string)
+        let owner = try params(detail, extra: ["preview": .string(id)])
+        #expect(try await backend.call("write.dismiss", owner) == .bool(true))
+        await #expect(throws: TataraError.self) { try await backend.call("write.confirm", owner) }
+      }
       await backend.close()
     } catch { await backend.close()
       throw error
@@ -283,6 +302,35 @@ struct BackendTests {
         "search.content",
         params(detail, extra: ["query": .string("guard")]),
       ) }
+      await backend.close()
+    } catch { await backend.close()
+      throw error
+    }
+  }
+
+  @Test
+  func `filter feedback uses the same quoted labels as label toggling`() async throws {
+    let backend = Backend()
+    let query = #"is:open -label:ignored label:"첫 번째" label:"quoted\"text" "label:other""#
+    let labels = try await backend.call("filter.labels", .object(["query": .string(query)]))
+    #expect(labels.array == [.string("첫 번째"), .string(#"quoted"text"#)])
+    let changed = try await backend.call("filter.label", .object(["query": .string(query), "label": .string("첫 번째")]))
+    #expect(LabelQuery.labels(in: try #require(changed.string)) == [#"quoted"text"#])
+  }
+
+  @Test
+  func `refresh and search reject ownership changes during awaits`() async throws {
+    let (backend, detail) = try await session()
+    do {
+      let stale = try params(detail, extra: ["mergeBase": .string("stale")])
+      await #expect(throws: TataraError.self) { try await backend.call("refresh", stale) }
+      let search = try params(detail, extra: ["query": .string("guard")])
+      await #expect(throws: CancellationError.self) {
+        try await backend.call("search.content", search, progress: { _ in
+          _ = try? await backend.call("open", .object(["number": .number(44)]))
+        })
+      }
+      await #expect(throws: TataraError.self) { try await backend.call("search.files", search) }
       await backend.close()
     } catch { await backend.close()
       throw error

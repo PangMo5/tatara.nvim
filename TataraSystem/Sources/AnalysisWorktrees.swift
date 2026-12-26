@@ -3,10 +3,14 @@
 
 import Darwin
 import Foundation
+import Serialization
+import SerializationJSON
 import TataraCore
 
 // MARK: - AnalysisWorktreePolicy
 
+@JSONSerializable
+@JSONDeserializable
 public struct AnalysisWorktreePolicy: Codable, Sendable {
 
   // MARK: Lifecycle
@@ -30,11 +34,11 @@ public struct AnalysisWorktreePolicy: Codable, Sendable {
   // MARK: Public
 
   public let enabled: Bool
-  public let pruneOnStart: Bool
-  public let idleSeconds: Int
-  public let maxCount: Int
-  public let minFreeBytes: Int
-  public let removeIgnored: Bool
+  @SerializedName("prune_on_start") public let pruneOnStart: Bool
+  @SerializedName("idle_seconds") public let idleSeconds: Int
+  @SerializedName("max_count") public let maxCount: Int
+  @SerializedName("min_free_bytes") public let minFreeBytes: Int
+  @SerializedName("remove_ignored") public let removeIgnored: Bool
 
   public func validated() throws -> Self {
     guard idleSeconds >= 0, (2 ... 128).contains(maxCount), minFreeBytes >= 0 else {
@@ -111,7 +115,9 @@ struct AnalysisWorktrees: Sendable {
 
   // MARK: Internal
 
-  struct Entry: Codable, Equatable {
+  @JSONSerializable
+  @JSONDeserializable
+  struct Entry: Equatable {
     let version: Int
     let key: String
     let scope: String
@@ -199,7 +205,7 @@ struct AnalysisWorktrees: Sendable {
     guard let lease = try AnalysisWorktreeLock(leasePath, operation: LOCK_SH, create: true, rememberUse: true) else {
       throw TataraError(.unavailable, detail: "The managed worktree is being removed.")
     }
-    try JSONEncoder().encode(expected).write(to: manifest, options: .atomic)
+    try TataraJSON.data(expected).write(to: manifest, options: .atomic)
     return (directory, lease)
   }
 
@@ -268,7 +274,7 @@ struct AnalysisWorktrees: Sendable {
     else { return nil }
     let attributes = try manifest.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
     guard attributes.isRegularFile == true, let size = attributes.fileSize, size < 16384 else { return nil }
-    return try JSONDecoder().decode(Entry.self, from: Data(contentsOf: manifest))
+    return try TataraJSON.decode(Entry.self, from: Data(contentsOf: manifest))
   }
 
   @concurrent
@@ -403,18 +409,20 @@ struct AnalysisWorktrees: Sendable {
 
   @concurrent
   private func isUnusedExternally(_ directory: URL) async throws -> Bool {
-    // lsof catches independent terminals and tools that are not holding a Tatara lease.
-    let output = try await runner.run("/usr/sbin/lsof", ["-nP", "-w", "-a", "-u", String(geteuid()), "-F0n"], nil)
-    guard output.status == 0 else {
+    // Inspect only this checkout, including nested working directories and open
+    // files. A global name dump can exceed the bounded subprocess output budget.
+    let result = try await runner.run("/usr/sbin/lsof", ["-nP", "-a", "-u", String(geteuid()), "-Fp", "+D", directory.path], nil)
+    try Task.checkCancellation()
+    // macOS lsof 4.91 can return 1 even when a subset of +D entries match.
+    // Only a clean no-match result is permission to evict the checkout.
+    if !result.output.isEmpty { return false }
+    guard result.status == 1, result.error.isEmpty else {
       throw TataraError(
         .commandFailed,
-        detail: "Could not check for open analysis worktrees: " + TerminalText.sanitize(output.error),
+        detail: "Could not check for open analysis worktrees: " + TerminalText.sanitize(result.error),
       )
     }
-    let path = directory.path
-    return !output.text.split(separator: "\0").contains {
-      $0.hasPrefix("n" + path + "/") || $0 == "n" + path
-    }
+    return true
   }
 
 }

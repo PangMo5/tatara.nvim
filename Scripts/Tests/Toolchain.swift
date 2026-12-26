@@ -38,21 +38,21 @@ do {
 
   struct Scenario {
     var name: String
-    var xcode = "27.2"
-    var build = "27B48"
-    var swift = "6.4.2"
-    var sdk = "27.2"
-    var command = "toolchain"
+    var xcode = "27.3"
+    var build = "27C40"
+    var swift = "6.4.4"
+    var sdk = "27.3"
+    var command = ["toolchain"]
     var error: String?
   }
   let scenarios = [
     Scenario(name: "matching RC compiler and SDK"),
-    Scenario(name: "stable Xcode", build: "27B52"),
-    Scenario(name: "wrong Xcode", xcode: "27.1", error: "Tatara requires Xcode 27.2"),
-    Scenario(name: "wrong compiler", swift: "6.3.3", error: "Swift 6.4.2 compiler"),
-    Scenario(name: "wrong SDK", sdk: "27.1", error: "macOS 27.2 SDK"),
-    Scenario(name: "RC release validation", command: "validate-release", error: "Binary releases require the stable Xcode"),
-    Scenario(name: "RC release build", command: "release-build", error: "Binary releases require the stable Xcode"),
+    Scenario(name: "stable Xcode", build: "27C47", command: ["toolchain", "--release"]),
+    Scenario(name: "wrong Xcode", xcode: "27.1", error: "Tatara requires Xcode 27.3"),
+    Scenario(name: "wrong compiler", swift: "6.3.3", error: "Swift 6.4.4 compiler"),
+    Scenario(name: "wrong SDK", sdk: "27.1", error: "macOS 27.3 SDK"),
+    Scenario(name: "RC release validation", command: ["toolchain", "--release"], error: "Binary releases require the stable Xcode"),
+    Scenario(name: "RC release build", command: ["build", "release"], error: "Binary releases require the stable Xcode"),
   ]
   for scenario in scenarios {
     let tools = [
@@ -71,7 +71,7 @@ do {
     }
     var childEnvironment = environment
     childEnvironment["PATH"] = fixtures.path + ":/usr/bin:/bin"
-    let (status, output) = try execute(compiler, [script, scenario.command], environment: childEnvironment)
+    let (status, output) = try execute(compiler, [script] + scenario.command, environment: childEnvironment)
     if let error = scenario.error {
       guard status != 0, output.contains(error) else {
         throw TestFailure(description: "\(scenario.name) did not reject the invalid contract: \(output)")

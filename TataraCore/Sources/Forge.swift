@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import Foundation
+import Serialization
+import SerializationJSON
 
 // MARK: - ForgeKind
 
-public enum ForgeKind: String, Codable, Sendable { case github, local }
+public enum ForgeKind: String, JSONSerializable, JSONDeserializable, Codable, Sendable { case github, local }
 
 // MARK: - RepositoryID
 
+@JSONSerializable
 public struct RepositoryID: Hashable, Codable, Sendable, CustomStringConvertible {
 
   // MARK: Lifecycle
@@ -81,14 +84,16 @@ public struct PullRequestTarget: Sendable {
 
 // MARK: - ItemKind
 
-public enum ItemKind: String, Codable, CaseIterable, Sendable { case pullRequest, issue, localComparison }
+public enum ItemKind: String, JSONSerializable, JSONDeserializable, Codable, CaseIterable, Sendable { case pullRequest, issue, localComparison }
 
 // MARK: - ItemState
 
-public enum ItemState: String, Codable, Sendable { case open, closed, merged }
+public enum ItemState: String, JSONSerializable, JSONDeserializable, Codable, Sendable { case open, closed, merged }
 
 // MARK: - ItemID
 
+@JSONSerializable
+@JSONDeserializable
 public struct ItemID: Hashable, Codable, Sendable {
   public init(repository: RepositoryID, number: Int) {
     self.repository = repository
@@ -101,6 +106,8 @@ public struct ItemID: Hashable, Codable, Sendable {
 
 // MARK: - ForgeItem
 
+@JSONSerializable
+@JSONDeserializable
 public struct ForgeItem: Identifiable, Equatable, Codable, Sendable {
 
   // MARK: Lifecycle
@@ -136,7 +143,7 @@ public struct ForgeItem: Identifiable, Equatable, Codable, Sendable {
   public var title: String
   public var author: String
   public var body: String
-  public var url: URL
+  @SerializeBy(URLString()) public var url: URL
   public var state: ItemState
   public var labels: [String]
   public var isDraft: Bool
@@ -147,6 +154,8 @@ public struct ForgeItem: Identifiable, Equatable, Codable, Sendable {
 // MARK: - GitHubItemSummary
 
 /// Nullable GitHub fields retain absence; review decisions are never inferred from review counts.
+@JSONSerializable
+@JSONDeserializable
 public struct GitHubItemSummary: Equatable, Codable, Sendable {
 
   // MARK: Lifecycle
@@ -193,13 +202,13 @@ public struct GitHubItemSummary: Equatable, Codable, Sendable {
 
   // MARK: Public
 
-  public enum ReviewDecision: String, Codable, Sendable {
+  public enum ReviewDecision: String, JSONSerializable, JSONDeserializable, Codable, Sendable {
     case approved = "APPROVED"
     case changesRequested = "CHANGES_REQUESTED"
     case reviewRequired = "REVIEW_REQUIRED"
   }
 
-  public enum ChecksState: String, Codable, Sendable {
+  public enum ChecksState: String, JSONSerializable, JSONDeserializable, Codable, Sendable {
     case success = "SUCCESS"
     case failure = "FAILURE"
     case error = "ERROR"
@@ -256,6 +265,8 @@ public struct GitHubItemSummary: Equatable, Codable, Sendable {
 
 // MARK: - ItemPage
 
+@JSONSerializable
+@JSONDeserializable
 public struct ItemPage: Equatable, Codable, Sendable {
   public init(items: [ForgeItem], nextPage: Int? = nil) {
     self.items = items
@@ -282,6 +293,8 @@ public struct ForgeCapabilities: Equatable, Sendable {
 
 // MARK: - DiscussionComment
 
+@JSONSerializable
+@JSONDeserializable
 public struct DiscussionComment: Identifiable, Equatable, Codable, Sendable {
 
   // MARK: Lifecycle
@@ -316,7 +329,7 @@ public struct DiscussionComment: Identifiable, Equatable, Codable, Sendable {
   public var context: String?
   public var anchor: DiscussionAnchor?
   public var nodeID: String?
-  public var url: URL?
+  @SerializeBy(OptionalURLString()) public var url: URL?
   public var updatedAt: String?
   public var replyToID: Int?
 
@@ -329,6 +342,8 @@ public struct DiscussionComment: Identifiable, Equatable, Codable, Sendable {
 // MARK: - DiscussionAnchor
 
 /// GitHub's current diff coordinates are distinct from the original, potentially outdated line.
+@JSONSerializable
+@JSONDeserializable
 public struct DiscussionAnchor: Equatable, Codable, Sendable {
 
   // MARK: Lifecycle
@@ -355,11 +370,11 @@ public struct DiscussionAnchor: Equatable, Codable, Sendable {
 
   public var path: String
   public var line: Int?
-  public var startLine: Int?
   public var side: InlineComment.Side?
-  public var subjectType: String?
+  public var startLine: Int?
   public var originalLine: Int?
   public var commitID: String?
+  public var subjectType: String?
 
 }
 
@@ -373,6 +388,8 @@ public enum ForgeMetadata: Equatable, Codable, Sendable {
 
 // MARK: - LocalComparisonMetadata
 
+@JSONSerializable
+@JSONDeserializable
 public struct LocalComparisonMetadata: Equatable, Codable, Sendable {
   public init(base: String, head: String, worktreeParent: String? = nil) {
     self.base = base
@@ -387,6 +404,8 @@ public struct LocalComparisonMetadata: Equatable, Codable, Sendable {
 
 // MARK: - GitHubMetadata
 
+@JSONSerializable
+@JSONDeserializable
 public struct GitHubMetadata: Equatable, Codable, Sendable {
   public init(
     baseBranch: String,
@@ -504,6 +523,8 @@ public struct ItemDetail: Equatable, Codable, Sendable {
 
 // MARK: - PullRequestRevision
 
+@JSONSerializable
+@JSONDeserializable
 public struct PullRequestRevision: Hashable, Codable, Sendable {
   public init(mergeBase: String, head: String) {
     self.mergeBase = mergeBase
@@ -575,7 +596,7 @@ public struct ChangedFile: Identifiable, Equatable, Codable, Sendable {
 
 // MARK: - ReviewEvent
 
-public enum ReviewEvent: String, CaseIterable, Codable, Sendable {
+public enum ReviewEvent: String, JSONSerializable, JSONDeserializable, CaseIterable, Codable, Sendable {
   case comment = "COMMENT"
   case approve = "APPROVE"
   case requestChanges = "REQUEST_CHANGES"
@@ -703,7 +724,7 @@ public enum CommentOperation: String, Equatable, CaseIterable, Codable, Sendable
 
 // MARK: - ReactionContent
 
-public enum ReactionContent: String, CaseIterable, Codable, Sendable {
+public enum ReactionContent: String, JSONSerializable, JSONDeserializable, CaseIterable, Codable, Sendable {
   case thumbsUp = "THUMBS_UP"
   case thumbsDown = "THUMBS_DOWN"
   case laugh = "LAUGH"
@@ -731,6 +752,7 @@ public enum ReactionContent: String, CaseIterable, Codable, Sendable {
 
 // MARK: - CommentReaction
 
+@JSONSerializable
 public struct CommentReaction: Equatable, Codable, Sendable {
   public init(content: ReactionContent, count: Int, viewerHasReacted: Bool) {
     self.content = content
@@ -745,6 +767,7 @@ public struct CommentReaction: Equatable, Codable, Sendable {
 
 // MARK: - ReviewThread
 
+@JSONSerializable
 public struct ReviewThread: Equatable, Codable, Sendable {
   public init(id: String, isResolved: Bool, canResolve: Bool, canUnresolve: Bool, canReply: Bool) {
     self.id = id
@@ -763,6 +786,7 @@ public struct ReviewThread: Equatable, Codable, Sendable {
 
 // MARK: - CommentContext
 
+@JSONSerializable
 public struct CommentContext: Equatable, Codable, Sendable {
 
   // MARK: Lifecycle
@@ -842,4 +866,103 @@ public struct CommentMutation: Equatable, Sendable {
   public var body: String
   public var reaction: ReactionContent
 
+}
+
+extension RepositoryID: JSONDeserializable {
+  @JSONDeserializable
+  struct Components {
+    let forge: ForgeKind
+    let host: String
+    let owner: String
+    let name: String
+  }
+
+  public static func deserialize(from decoder: consuming some JSONDeserializerProtocol & ~Copyable & ~Escapable) throws(DeserializationError) -> Self {
+    let value = try decoder.deserialize(Components.self)
+    do {
+      return try Self(value.owner + "/" + value.name, host: value.host, forge: value.forge)
+    } catch {
+      throw .dataCorrupted(message: "Invalid repository identity")
+    }
+  }
+}
+
+extension ForgeMetadata: JSONSerializable, JSONDeserializable {
+  // The existing enum representation uses one case key and an unlabeled payload.
+  @JSONSerializable
+  @JSONDeserializable
+  struct GitHubValue { let _0: GitHubMetadata }
+
+  @JSONSerializable
+  @JSONDeserializable
+  struct LocalValue { let _0: LocalComparisonMetadata }
+
+  public func serialize(to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable) throws(SerializationError) {
+    var fields = try serializer.beginDictionary(pairCount: 1)
+    switch self {
+    case .github(let value):
+      try fields.serialize(key: "github", value: GitHubValue(_0: value))
+    case .localComparison(let value):
+      try fields.serialize(key: "localComparison", value: LocalValue(_0: value))
+    }
+    try fields.finish()
+  }
+
+  public static func deserialize(from decoder: consuming some JSONDeserializerProtocol & ~Copyable & ~Escapable) throws(DeserializationError) -> Self {
+    var fields = try decoder.beginStruct()
+    let value: Self
+    switch try fields.nextKey() {
+    case "github": value = .github(try fields.nextValue().deserialize(GitHubValue.self)._0)
+    case "localComparison": value = .localComparison(try fields.nextValue().deserialize(LocalValue.self)._0)
+    default: throw .dataCorrupted(message: "Unknown forge metadata")
+    }
+    guard try fields.nextKey() == nil else { throw .dataCorrupted(message: "Ambiguous forge metadata") }
+    try fields.finish()
+    return value
+  }
+}
+
+extension ItemDetail: JSONSerializable, JSONDeserializable {
+  // Construct derived tree and lookup tables once. They never belong in a cache or RPC payload.
+  @JSONSerializable
+  @JSONDeserializable
+  struct Record {
+    let item: ForgeItem
+    let revision: PullRequestRevision?
+    let files: [ChangedFile]
+    let comments: [DiscussionComment]
+    let metadata: ForgeMetadata?
+  }
+
+  public func serialize(to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable) throws(SerializationError) {
+    try serializer.serialize(Record(item: item, revision: revision, files: files, comments: comments, metadata: metadata))
+  }
+
+  public static func deserialize(from decoder: consuming some JSONDeserializerProtocol & ~Copyable & ~Escapable) throws(DeserializationError) -> Self {
+    let value = try decoder.deserialize(Record.self)
+    return Self(item: value.item, revision: value.revision, files: value.files, comments: value.comments, metadata: value.metadata)
+  }
+}
+
+extension ChangedFile: JSONSerializable, JSONDeserializable {
+  @JSONSerializable
+  @JSONDeserializable
+  struct Record {
+    let path: String
+    let previousPath: String?
+    let status: String
+    let additions: Int
+    let deletions: Int
+    let patch: String?
+    let isNonSource: Bool?
+  }
+
+  public func serialize(to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable) throws(SerializationError) {
+    try serializer.serialize(Record(path: path, previousPath: previousPath, status: status, additions: additions, deletions: deletions, patch: patch, isNonSource: isNonSource))
+  }
+
+  public static func deserialize(from decoder: consuming some JSONDeserializerProtocol & ~Copyable & ~Escapable) throws(DeserializationError) -> Self {
+    let record = try decoder.deserialize(Record.self)
+    return Self(path: record.path, previousPath: record.previousPath, status: record.status, additions: record.additions, deletions: record.deletions, patch: record.patch, isNonSource: record.isNonSource)
+  }
 }

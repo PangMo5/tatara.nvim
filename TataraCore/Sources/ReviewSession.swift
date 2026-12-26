@@ -2,19 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import Foundation
+import Serialization
+import SerializationJSON
 
 // MARK: - ReviewSessionIdentity
 
+@JSONSerializable
+@JSONDeserializable
 public struct ReviewSessionIdentity: Codable, Equatable, Sendable {
-  public init(account: String, detail: ItemDetail) {
-    self.account = account
-    repository = detail.item.id.repository
-    number = detail.item.id.number
-    kind = detail.item.kind
-    mergeBase = detail.revision?.mergeBase ?? ""
-    head = detail.revision?.head ?? ""
-  }
-
   public let account: String
   public let repository: RepositoryID
   public let number: Int
@@ -25,6 +20,8 @@ public struct ReviewSessionIdentity: Codable, Equatable, Sendable {
 
 // MARK: - ReviewDraft
 
+@JSONSerializable
+@JSONDeserializable
 public struct ReviewDraft: Codable, Equatable, Sendable, Identifiable {
   public init(id: String = UUID().uuidString, comment: InlineComment) {
     self.id = id
@@ -37,19 +34,33 @@ public struct ReviewDraft: Codable, Equatable, Sendable, Identifiable {
 
 // MARK: - ReviewSessionState
 
+@JSONSerializable
+@JSONDeserializable
 public struct ReviewSessionState: Codable, Equatable, Sendable {
 
   // MARK: Lifecycle
 
-  public init() { }
+  public init(
+    drafts: [ReviewDraft] = [],
+    reviewedFiles: Set<String> = [],
+    reviewedHunks: Set<String> = [],
+    summary: String = "",
+    event: ReviewEvent = .comment,
+  ) {
+    self.drafts = drafts
+    self.reviewedFiles = reviewedFiles
+    self.reviewedHunks = reviewedHunks
+    self.summary = summary
+    self.event = event
+  }
 
   // MARK: Public
 
-  public var drafts = [ReviewDraft]()
-  public var reviewedFiles = Set<String>()
-  public var reviewedHunks = Set<String>()
-  public var summary = ""
-  public var event = ReviewEvent.comment
+  public var drafts: [ReviewDraft]
+  @SerializeBy(ReviewMarks()) public var reviewedFiles: Set<String>
+  @SerializeBy(ReviewMarks()) public var reviewedHunks: Set<String>
+  public var summary: String
+  public var event: ReviewEvent
 
   public func validate() throws {
     guard
@@ -135,6 +146,7 @@ public enum ReviewSessionChange: Sendable {
 
 // MARK: - ReviewHunk
 
+@JSONSerializable
 public struct ReviewHunk: Codable, Equatable, Sendable {
   public let id: String
   public let path: String
@@ -234,6 +246,7 @@ public enum ReviewExport {
 
 // MARK: - SavedReviewSummary
 
+@JSONSerializable
 public struct SavedReviewSummary: Codable, Sendable {
   public init(id: String, identity: ReviewSessionIdentity, updatedAt: Double, drafts: Int, reviewed: Int, excerpt: String) {
     self.id = id
@@ -254,6 +267,8 @@ public struct SavedReviewSummary: Codable, Sendable {
 
 // MARK: - ReviewFileComment
 
+@JSONSerializable
+@JSONDeserializable
 public struct ReviewFileComment: Codable, Equatable, Sendable {
   public init(path: String, body: String) {
     self.path = path
@@ -262,4 +277,15 @@ public struct ReviewFileComment: Codable, Equatable, Sendable {
 
   public let path: String
   public let body: String
+}
+
+extension ReviewSessionIdentity {
+  public init(account: String, detail: ItemDetail) {
+    self.account = account
+    repository = detail.item.id.repository
+    number = detail.item.id.number
+    kind = detail.item.kind
+    mergeBase = detail.revision?.mergeBase ?? ""
+    head = detail.revision?.head ?? ""
+  }
 }

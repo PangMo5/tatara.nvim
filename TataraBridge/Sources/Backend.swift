@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import Foundation
+import Serialization
+import SerializationJSON
 import TataraCore
 import TataraGitHub
 import TataraKit
@@ -14,12 +16,14 @@ extension RPCValue {
 
   // MARK: Public
 
-  public static func encode(_ value: some Encodable) throws -> Self {
-    try JSONDecoder().decode(Self.self, from: JSONEncoder().encode(value))
+  public static func encode(_ value: some JSONSerializable) throws -> Self {
+    try RPCProjection.project(value)
   }
 
-  public func decode<T: Decodable>(_ type: T.Type) throws -> T {
-    try JSONDecoder().decode(type, from: JSONEncoder().encode(self))
+  public func decode<T: JSONDeserializable>(_ type: T.Type) throws -> T {
+    // Parse typed parameters from the serializer's storage without creating Data.
+    let bytes: GrowableSerializationBytes = try JSONSerializer().serialize(self)
+    return try JSONDeserializer().deserialize(type, from: bytes.span.bytes)
   }
 
   // MARK: Internal
@@ -91,6 +95,7 @@ public actor Backend {
         client = fixture.client
         cache = .disabled
         account = "demo"
+        accountLogin = "demo"
       } else {
         if let target {
           repo = target.repository
@@ -102,10 +107,10 @@ public actor Backend {
         if target == nil, params["resolveCurrentPullRequest"]?.boolean == true {
           initialPullRequest = Task { try await adapter.currentPullRequest(repo) }
         }
-        async let activeAccount = adapter.accountIdentifier(host: repo.host)
+        async let activeAccount = adapter.account(host: repo.host)
         async let database = PersistentCache.bootstrapDatabase()
         async let local = LocalGitReader.discover(repository: repo)
-        account = try await activeAccount
+        (account, accountLogin) = try await activeAccount
         cache = try await database.client.scoped(to: "github:\(repo.host):\(account)")
         client = try await GitHubAdapter(cache: cache, localGit: local).client
         source = params["source"]?.string ?? FileManager.default.currentDirectoryPath
@@ -258,6 +263,9 @@ public actor Backend {
       try await filterStore().delete(repo, id)
       return .bool(true)
 
+    case "filter.labels":
+      return try .encode(LabelQuery.labels(in: params["query"]?.string ?? ""))
+
     case "filter.label":
       return .string(LabelQuery.toggling(try params.required("label"), in: params["query"]?.string ?? ""))
 
@@ -280,7 +288,7 @@ public actor Backend {
           try await client.detail(item)
         }
       try Task.checkCancellation()
-      guard loaded.item.id == item.id, loaded.item.kind == kind else { throw TataraError(.invalidResponse) }
+      try validate(loaded, for: item)
       return try serialize(loaded)
 
     case "open":
@@ -323,7 +331,11 @@ public actor Backend {
       } else {
         item = try await GitHubAdapter().currentPullRequest(repo)
       }
+      try Task.checkCancellation()
+      guard generation == epoch else { throw CancellationError() }
       let cached = params["fresh"]?.boolean == true ? nil : try await client.cachedDetail(item, 24 * 60 * 60)
+      try Task.checkCancellation()
+      guard generation == epoch else { throw CancellationError() }
       let loaded: ItemDetail =
         if let cached {
           cached
@@ -332,15 +344,9 @@ public actor Backend {
         }
       try Task.checkCancellation()
       guard generation == epoch else { throw CancellationError() }
-      guard loaded.item.kind == .issue || loaded.revision != nil else { throw TataraError(
-        .incompleteResponse,
-        detail: "The review has no immutable revision.",
-      ) }
-      guard loaded.item.id == item.id, loaded.item.kind == item.kind else { throw TataraError(
-        .invalidResponse,
-        detail: "The review source returned another item.",
-      ) }
+      try validate(loaded, for: item)
       let restored = try await savedReviews().load(ReviewSessionIdentity(account: account, detail: loaded))
+      try Task.checkCancellation()
       guard generation == epoch else { throw CancellationError() }
       searchPreparation?.cancel()
       searchPreparation = nil
@@ -367,19 +373,23 @@ public actor Backend {
       let latest = try await client.detail(current.item)
       try Task.checkCancellation()
       guard generation == epoch else { throw CancellationError() }
-      guard latest.item.id == current.item.id, latest.item.kind == current.item.kind else {
-        throw TataraError(.invalidResponse)
-      }
+      try validate(latest, for: current.item)
       return .object(["changed": .bool(latest != current)])
 
     case "refresh":
       let (repo, client) = try connection()
       guard let current = detail, !selectionPending else { throw TataraError(.unavailable) }
+      if params["number"] != nil || params["head"] != nil || params["mergeBase"] != nil {
+        _ = try owned(params)
+      }
       let epoch = generation
       try await client.invalidate(repo)
+      try Task.checkCancellation()
+      guard generation == epoch, !selectionPending else { throw CancellationError() }
       let updated = try await client.detail(current.item)
       try Task.checkCancellation()
       guard generation == epoch, !selectionPending else { throw CancellationError() }
+      try validate(updated, for: current.item)
       let restored = try await savedReviews().load(ReviewSessionIdentity(account: account, detail: updated))
       try Task.checkCancellation()
       guard generation == epoch, !selectionPending else { throw CancellationError() }
@@ -547,16 +557,22 @@ public actor Backend {
 
     case "search.files":
       let current = try owned(params)
-      return try await .encode(FilePathSearch.ranked(
+      let epoch = generation
+      let matches = try await FilePathSearch.ranked(
         try searchFiles(params, current).map(\.path),
         query: params["query"]?.string ?? "",
-      ))
+      )
+      try Task.checkCancellation()
+      guard generation == epoch else { throw CancellationError() }
+      return try .encode(matches)
 
     case "search.preview":
       let current = try owned(params)
       let (_, client) = try connection()
+      let epoch = generation
       let value = try await ContentSearchService.fileFinder(forge: client).preview(current, params.required("path"))
-      _ = try owned(params)
+      try Task.checkCancellation()
+      guard generation == epoch else { throw CancellationError() }
       let start = max(0, min(value.lines.count, (params["line"]?.integer ?? 1) - 21))
       return .object([
         "lines": .array(value.lines.dropFirst(start).prefix(300).map(RPCValue.string)),
@@ -566,9 +582,11 @@ public actor Backend {
     case "search.content":
       let (_, client) = try connection()
       let current = try owned(params)
-      await progress("Finding…")
-      let search = ContentSearchService.client(forge: client)
       let epoch = generation
+      await progress("Finding…")
+      try Task.checkCancellation()
+      guard generation == epoch else { throw CancellationError() }
+      let search = ContentSearchService.client(forge: client)
       let files = try searchFiles(params, current)
       let scope = files.map(\.path)
       if searchScope != scope {
@@ -594,7 +612,7 @@ public actor Backend {
         let documents: [FileContentDocument]
         do { documents = try await preparation.value }
         catch {
-          if searchEpoch == queryEpoch {
+          if generation == epoch, searchEpoch == queryEpoch {
             searchPreparation = nil
           }
           throw error
@@ -603,10 +621,11 @@ public actor Backend {
         searchDocuments = documents
         searchPreparation = nil
       }
+      try Task.checkCancellation()
       guard let documents = searchDocuments else { throw TataraError(.unavailable) }
       guard let mode = ContentSearchMode(rawValue: params["mode"]?.string ?? "plain") else { throw TataraError(.invalidResponse) }
       let hits = try await search.search(documents, params["query"]?.string ?? "", mode)
-      _ = try owned(params)
+      try Task.checkCancellation()
       guard generation == epoch, searchEpoch == queryEpoch else { throw CancellationError() }
       return try .encode(hits)
 
@@ -760,6 +779,8 @@ public actor Backend {
       )
       let value = RPCValue.object([
         "number": .number(Double(current.item.id.number)),
+        "account": .string(accountLogin),
+        "mergeBase": .string(current.revision?.mergeBase ?? ""),
         "event": .string(event.rawValue),
         "body": .string(submission.body),
         "comments": try .encode(comments),
@@ -819,6 +840,8 @@ public actor Backend {
       )
       let value = RPCValue.object([
         "number": .number(Double(current.item.id.number)),
+        "account": .string(accountLogin),
+        "mergeBase": .string(current.revision?.mergeBase ?? ""),
         "operation": .string(operation.rawValue),
         "body": .string(mutation.body),
         "comment": try .encode(context.comment),
@@ -828,11 +851,15 @@ public actor Backend {
       ])
       return try store(.init(generation: generation, review: nil, mutation: mutation, value: value))
 
+    case "write.dismiss":
+      let id = try params.required("preview")
+      return .bool(previews.removeValue(forKey: id) != nil)
+
     case "write.confirm":
       let current = try owned(params)
       guard localComparison == nil else { throw TataraError(.unavailable) }
       let id = try params.required("preview")
-      guard let preview = previews.removeValue(forKey: id), preview.generation == generation else { throw TataraError(
+      guard let preview = previews.removeValue(forKey: id)?.preview, preview.generation == generation else { throw TataraError(
         .revisionChanged,
         detail: "The write preview expired or was already consumed.",
       ) }
@@ -904,6 +931,7 @@ public actor Backend {
   private var forge: ForgeClient?
   private var diff: DiffClient?
   private var account = ""
+  private var accountLogin = ""
   private var visitedItems = [(identity: ReviewSessionIdentity, title: String)]()
   private var initialPullRequest: Task<ForgeItem, any Error>?
   private var localComparison: LocalComparison?
@@ -917,7 +945,7 @@ public actor Backend {
   private var searchScope: [String]?
   private var searchDocuments: [FileContentDocument]?
   private var searchPreparation: Task<[FileContentDocument], any Error>?
-  private var previews = [String: Preview]()
+  private var previews = [String: (preview: Preview, bytes: Int)]()
   private var source: String?
   private var demoRoot: URL?
   private var demo = false
@@ -991,8 +1019,11 @@ public actor Backend {
 
   private func serialize(_ detail: ItemDetail) throws -> RPCValue {
     guard case .object(var fields) = try RPCValue.encode(detail) else { throw TataraError(.invalidResponse) }
-    fields["comments"] = .array(try detail.comments.map { comment in
-      guard case .object(var object) = try RPCValue.encode(comment) else { throw TataraError(.invalidResponse) }
+    guard case .array(let comments) = fields["comments"], comments.count == detail.comments.count else {
+      throw TataraError(.invalidResponse)
+    }
+    fields["comments"] = .array(try zip(detail.comments, comments).map { comment, encoded in
+      guard case .object(var object) = encoded else { throw TataraError(.invalidResponse) }
       object["key"] = .string(comment.key)
       return .object(object)
     })
@@ -1086,6 +1117,15 @@ public actor Backend {
     return detail
   }
 
+  private func validate(_ loaded: ItemDetail, for item: ForgeItem) throws {
+    guard loaded.item.id == item.id, loaded.item.kind == item.kind else {
+      throw TataraError(.invalidResponse, detail: "The review source returned another item.")
+    }
+    guard loaded.item.kind == .issue || loaded.revision != nil else {
+      throw TataraError(.incompleteResponse, detail: "The review has no immutable revision.")
+    }
+  }
+
   private func validate(_ comment: InlineComment, _ current: ItemDetail) throws {
     guard
       comment.body.utf8.count <= 65536,
@@ -1112,15 +1152,15 @@ public actor Backend {
   }
 
   private func store(_ preview: Preview) throws -> RPCValue {
-    let bytes = try JSONEncoder().encode(preview.value).count
-    let retainedBytes = try previews.values.reduce(0) { try $0 + JSONEncoder().encode($1.value).count }
+    let bytes = try JSONSerializer().serialize(preview.value) { $0.byteCount }
+    let retainedBytes = previews.values.reduce(0) { $0 + $1.bytes }
     guard bytes <= 4 * 1024 * 1024, retainedBytes + bytes <= 8 * 1024 * 1024 else { throw TataraError(
       .unavailable,
       detail: "Write previews exceed their byte limit.",
     ) }
     guard previews.count < 16 else { throw TataraError(.unavailable, detail: "Too many unconfirmed write previews.") }
     let id = UUID().uuidString
-    previews[id] = preview
+    previews[id] = (preview, bytes)
     return .object(["id": .string(id), "preview": preview.value])
   }
 

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import Foundation
+import Serialization
+import SerializationJSON
 import TataraCore
 
 // MARK: - RPCWriter
@@ -15,16 +17,20 @@ public actor RPCWriter {
   // MARK: Public
 
   public func write(_ value: RPCValue) throws {
-    var data = try JSONEncoder().encode(value)
-    if data.count > 16 * 1024 * 1024 {
-      data = try JSONEncoder().encode(RPCValue.object([
+    let bytes: GrowableSerializationBytes = try JSONSerializer().serialize(value)
+    if bytes.span.bytes.byteCount > RPCTransport.frameLimit {
+      let data = try TataraJSON.data(RPCValue.object([
         "jsonrpc": .string("2.0"),
         "id": value["id"] ?? .null,
         "error": .object(["code": .number(-32001), "message": .string("Backend response exceeds 16 MiB.")]),
       ]))
+      try FileHandle.standardOutput.write(contentsOf: data)
+    } else {
+      try bytes.span.bytes.withUnsafeBytes { buffer in
+        try FileHandle.standardOutput.write(contentsOf: buffer)
+      }
     }
-    data.append(10)
-    try FileHandle.standardOutput.write(contentsOf: data)
+    try FileHandle.standardOutput.write(contentsOf: [10] as [UInt8])
   }
 
 }
@@ -43,6 +49,8 @@ public actor RPCTransport {
 
   // MARK: Public
 
+  static let frameLimit = 16 * 1024 * 1024
+
   @concurrent
   public static func run() async throws {
     let transport = RPCTransport()
@@ -52,14 +60,19 @@ public actor RPCTransport {
       if chunk.isEmpty {
         break
       }
-      buffer.append(chunk)
-      guard buffer.count <= 16 * 1024 * 1024 else { throw TataraError(.invalidResponse, detail: "RPC frame exceeds 16 MiB.") }
-      while let end = buffer.firstIndex(of: 10) {
-        let line = Data(buffer[..<end])
-        buffer.removeSubrange(...end)
-        if !line.isEmpty {
-          await transport.accept(line)
+      var start = chunk.startIndex
+      while start < chunk.endIndex {
+        let end = chunk[start...].firstIndex(of: 10) ?? chunk.endIndex
+        guard end - start <= frameLimit - buffer.count else {
+          await transport.finish()
+          throw TataraError(.invalidResponse, detail: "RPC frame exceeds 16 MiB.")
         }
+        buffer.append(chunk[start..<end])
+        if end < chunk.endIndex, !buffer.isEmpty {
+          await transport.accept(buffer)
+          buffer.removeAll(keepingCapacity: true)
+        }
+        start = end + 1
       }
     }
     await transport.finish()
@@ -67,7 +80,8 @@ public actor RPCTransport {
 
   public func accept(_ data: Data) async {
     do {
-      let value = try JSONDecoder().decode(RPCValue.self, from: data)
+      guard data.count <= Self.frameLimit else { throw TataraError(.invalidResponse) }
+      let value = try TataraJSON.decode(RPCValue.self, from: data)
       if value["method"]?.string == "$/cancelRequest", let id = value["params"]?["id"]?.integer {
         if !writes.contains(id) {
           tasks.removeValue(forKey: id)?.cancel()

@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import Foundation
+import Serialization
+import SerializationJSON
 import TataraFFF
 
 // MARK: - FilePathMatch
 
+@JSONSerializable
 public struct FilePathMatch: Equatable, Codable, Sendable {
   public init(path: String, score: Int, ranges: [Range<Int>]) {
     self.path = path
@@ -45,44 +48,54 @@ public enum FilePathSearch {
     try await match(lines, query: query, text: true)
   }
 
-  // MARK: Private
-
-  private struct Request: Encodable { let query: String
+  @JSONSerializable
+  struct Request { let query: String
     let paths: [String]
     let matchText: Bool
   }
 
-  private struct Response: Decodable { let error: String?
-    let hits: [Hit]?
+  @JSONDeserializable
+  struct Response { let error: String?
+    let hits: [FilePathSearch.Hit]?
   }
 
-  private struct Hit: Decodable { let index: Int
+  @JSONDeserializable
+  struct Hit { let index: Int
     let score: Int
     let ranges: [[Int]]
   }
 
   @concurrent
   private static func match(_ values: [String], query: String, text: Bool) async throws -> [FuzzyTextMatch] {
-    let input = try JSONEncoder().encode(Request(query: query, paths: values, matchText: text))
     try Task.checkCancellation()
     var count = 0
-    let output = input.withUnsafeBytes { bytes in
-      tatara_fff_search(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, &count)
+    let request = Request(query: query, paths: values, matchText: text)
+    let output = try JSONSerializer().serialize(request) { span in
+      span.withUnsafeBytes { bytes in
+        tatara_fff_search(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, &count)
+      }
     }
     guard let output else { throw TataraError(.invalidResponse, detail: "FFF did not return search results.") }
     defer { tatara_fff_free(output, count) }
-    let response = try JSONDecoder().decode(Response.self, from: Data(bytes: output, count: count))
+    try Task.checkCancellation()
+    // The FFF allocation stays owned by Rust until all result fields have been read.
+    let response = try JSONDeserializer().deserialize(
+      Response.self,
+      from: RawSpan(_unsafeStart: UnsafeRawPointer(output), byteCount: count),
+    )
     try Task.checkCancellation()
     if let error = response.error {
       throw TataraError(.invalidResponse, detail: error)
     }
     guard let hits = response.hits else { throw TataraError(.invalidResponse, detail: "FFF omitted search results.") }
     var matches = [FuzzyTextMatch]()
+    matches.reserveCapacity(hits.count)
     for hit in hits {
       try Task.checkCancellation()
       guard values.indices.contains(hit.index)
       else { throw TataraError(.invalidResponse, detail: "FFF returned an invalid index.") }
-      guard hit.ranges.allSatisfy({ $0.count == 2 && $0[0] >= 0 && $0[0] < $0[1] && $0[1] <= values[hit.index].utf16.count })
+      let length = values[hit.index].utf16.count
+      guard hit.ranges.allSatisfy({ $0.count == 2 && $0[0] >= 0 && $0[0] < $0[1] && $0[1] <= length })
       else {
         throw TataraError(.invalidResponse, detail: "FFF returned an invalid highlight range.")
       }

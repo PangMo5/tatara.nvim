@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import Foundation
+import Serialization
+import SerializationJSON
 
+@JSONSerializable
+@JSONDeserializable
 public struct ReviewVisit: Codable, Equatable, Sendable {
 
   // MARK: Lifecycle
@@ -16,6 +20,8 @@ public struct ReviewVisit: Codable, Equatable, Sendable {
 
   // MARK: Public
 
+  @JSONSerializable
+  @JSONDeserializable
   public struct Position: Codable, Equatable, Sendable {
     public let view: String
     public let path: String?

@@ -8,8 +8,10 @@ Tatara keeps its review workspace and interaction flow on native Neovim buffers 
 
 ## Requirements
 
+This branch targets macOS 27 for Swift Serialization. Use `main` for the general release track.
+
 - Neovim nightly, currently 0.13+, with your preferred editor configuration.
-- macOS 15+, Xcode 27.2 / Swift 6.4.2 for the backend build.
+- macOS 27+, Xcode 27.3 / Swift 6.4.4 for the backend build.
 - `git`, `gh` and `difft` on PATH. Authenticate `gh` for the repository's host.
 
 ## Install
@@ -21,14 +23,14 @@ Choose an installation method. All methods use the Swift backend built from sour
 ```lua
 vim.pack.add({
   'https://github.com/OXY2DEV/markview.nvim',
-  { src = 'https://github.com/PangMo5/tatara.nvim', version = 'main' },
+  { src = 'https://github.com/PangMo5/tatara.nvim', version = 'pangmo5/personal-macos27' },
 })
 ```
 
 **lazy.nvim**
 
 ```lua
-{ 'PangMo5/tatara.nvim', branch = 'main', cmd = 'Tatara', opts = {} }
+{ 'PangMo5/tatara.nvim', branch = 'pangmo5/personal-macos27', cmd = 'Tatara', opts = {} }
 ```
 
 Both managers build the backend on install and update. Open `:Tatara demo` to try the workspace, or run `:Tatara` from a GitHub repository to start a review.
@@ -36,7 +38,7 @@ Both managers build the backend on install and update. Open `:Tatara demo` to tr
 **Terminal launcher and native start package**
 
 ```sh
-git clone https://github.com/PangMo5/tatara.nvim.git
+git clone --branch pangmo5/personal-macos27 https://github.com/PangMo5/tatara.nvim.git
 cd tatara.nvim
 swift Scripts/Tatara.swift build release
 swift Scripts/Tatara.swift install-local

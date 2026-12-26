@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import Foundation
+import Serialization
+import SerializationJSON
 
 // MARK: - InlineComment
 
@@ -20,7 +22,7 @@ public struct InlineComment: Equatable, Codable, Sendable {
 
   // MARK: Public
 
-  public enum Side: String, Codable, CaseIterable, Sendable { case left = "LEFT", right = "RIGHT" }
+  public enum Side: String, JSONSerializable, JSONDeserializable, Codable, CaseIterable, Sendable { case left = "LEFT", right = "RIGHT" }
 
   public var path: String
   public var line: Int
@@ -166,4 +168,43 @@ public struct ReviewAnchorIndex: Equatable, Sendable {
   private let left: [ClosedRange<Int>]
   private let right: [ClosedRange<Int>]
 
+}
+
+extension InlineComment: JSONSerializable, JSONDeserializable {
+  @JSONDeserializable
+  struct Record {
+    let path: String
+    let line: Int
+    let side: InlineComment.Side
+    let body: String
+    @SerializedName("start_line") let startLine: Int?
+    @SerializedName("start_side") let startSide: InlineComment.Side?
+  }
+
+  public static func deserialize(from decoder: consuming some JSONDeserializerProtocol & ~Copyable & ~Escapable) throws(DeserializationError) -> Self {
+    let value = try decoder.deserialize(Record.self)
+    guard value.startSide == nil || (value.startLine != nil && value.startSide == value.side) else {
+      throw .dataCorrupted(message: "An inline comment cannot span both sides")
+    }
+    return Self(path: value.path, line: value.line, side: value.side, body: value.body, startLine: value.startLine)
+  }
+
+  public func serialize(to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable) throws(SerializationError) {
+    try serialize(to: serializer, commit: nil)
+  }
+
+  package func serialize(to serializer: consuming some JSONSerializerProtocol & ~Copyable & ~Escapable, commit: String?) throws(SerializationError) {
+    var fields = try serializer.beginDictionary()
+    try fields.serialize(key: "path", value: path)
+    try fields.serialize(key: "line", value: line)
+    try fields.serialize(key: "side", value: side)
+    try fields.serialize(key: "body", value: body)
+    if let startLine {
+      guard startSide == side else { throw .invalidValue("An inline comment cannot span both sides") }
+      try fields.serialize(key: "start_line", value: startLine)
+      try fields.serialize(key: "start_side", value: side)
+    }
+    if let commit { try fields.serialize(key: "commit_id", value: commit) }
+    try fields.finish()
+  }
 }
