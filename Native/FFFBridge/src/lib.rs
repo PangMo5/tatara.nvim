@@ -22,30 +22,57 @@ struct Hit {
     ranges: Vec<(usize, usize)>,
 }
 
-fn constraint_matches(c: &Constraint<'_>, path: &str) -> Result<bool, String> {
-    let lower = path.to_lowercase();
-    let name = lower.rsplit('/').next().unwrap_or(&lower);
-    Ok(match c {
-        Constraint::Extension(ext) => name.ends_with(&format!(".{}", ext.to_lowercase())),
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Response {
+    Results { hits: Vec<Hit> },
+    Failure { error: String },
+}
+
+// Compile once per query. The same predicate is applied to every candidate path.
+type PathFilter = Box<dyn Fn(&str, &str) -> bool>;
+
+fn path_filter(constraint: &Constraint<'_>) -> Result<PathFilter, String> {
+    Ok(match constraint {
+        Constraint::Extension(ext) => {
+            let suffix = format!(".{}", ext.to_lowercase());
+            Box::new(move |_, lower| lower.ends_with(&suffix))
+        }
         Constraint::Glob(pattern) => {
+            let basename = !pattern.contains('/');
             let glob = globset::GlobBuilder::new(pattern)
                 .case_insensitive(true)
                 .literal_separator(true)
                 .build()
                 .map_err(|e| e.to_string())?
                 .compile_matcher();
-            glob.is_match(path) || (!pattern.contains('/') && glob.is_match(name))
+            Box::new(move |path, _| {
+                glob.is_match(path)
+                    || (basename && glob.is_match(path.rsplit('/').next().unwrap_or(path)))
+            })
         }
-        Constraint::Text(text) => lower.contains(&text.to_lowercase()),
-        Constraint::Parts(parts) => parts.iter().all(|p| lower.contains(&p.to_lowercase())),
-        Constraint::Exclude(parts) => !parts.iter().any(|p| lower.contains(&p.to_lowercase())),
-        Constraint::PathSegment(segment) => format!("/{lower}/")
-            .contains(&format!("/{}/", segment.trim_matches('/').to_lowercase())),
+        Constraint::Text(text) => {
+            let term = text.to_lowercase();
+            Box::new(move |_, lower| lower.contains(&term))
+        }
+        Constraint::Parts(parts) | Constraint::Exclude(parts) => {
+            let exclude = matches!(constraint, Constraint::Exclude(_));
+            let terms: Vec<_> = parts.iter().map(|p| p.to_lowercase()).collect();
+            Box::new(move |_, lower| terms.iter().all(|term| lower.contains(term) != exclude))
+        }
+        Constraint::PathSegment(segment) => {
+            let term = segment.trim_matches('/').to_lowercase();
+            Box::new(move |_, lower| lower.split('/').any(|component| component == term))
+        }
         Constraint::FilePath(suffix) => {
             let suffix = suffix.to_lowercase();
-            lower == suffix || lower.ends_with(&format!("/{suffix}"))
+            let segment = format!("/{suffix}");
+            Box::new(move |_, lower| lower == suffix || lower.ends_with(&segment))
         }
-        Constraint::Not(inner) => !constraint_matches(inner, path)?,
+        Constraint::Not(inner) => {
+            let predicate = path_filter(inner)?;
+            Box::new(move |path, lower| !predicate(path, lower))
+        }
         Constraint::FileType(_) | Constraint::GitStatus(_) => {
             return Err("Files search supports paths, extensions, globs and exclusions; type/status qualifiers are unavailable.".into());
         }
@@ -80,21 +107,21 @@ fn search(request: Request) -> Result<Vec<Hit>, String> {
         .iter()
         .map(|path| path.rsplit('/').next().unwrap())
         .collect();
-    for (index, path) in request.paths.iter().enumerate() {
-        let extensions: Vec<_> = query
-            .constraints
-            .iter()
-            .filter(|c| matches!(c, Constraint::Extension(_)))
-            .collect();
-        if !extensions.is_empty() {
-            matches[index] = extensions
-                .iter()
-                .any(|c| constraint_matches(c, path).unwrap_or(false));
-        }
+    if !query.constraints.is_empty() {
+        let mut extensions = Vec::new();
+        let mut filters = Vec::new();
         for constraint in &query.constraints {
-            if !matches!(constraint, Constraint::Extension(_)) {
-                matches[index] &= constraint_matches(constraint, path)?;
+            let predicate = path_filter(constraint)?;
+            if matches!(constraint, Constraint::Extension(_)) {
+                extensions.push(predicate);
+            } else {
+                filters.push(predicate);
             }
+        }
+        for (index, path) in request.paths.iter().enumerate() {
+            let lower = path.to_lowercase();
+            matches[index] = (extensions.is_empty() || extensions.iter().any(|f| f(path, &lower)))
+                && filters.iter().all(|f| f(path, &lower));
         }
     }
     // The actual FFF parser and SIMD matcher are dependencies, not a Swift approximation.
@@ -189,6 +216,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn extension_union_and_exclusions_keep_original_indices() {
+        let result = search(Request {
+            query: "*.swift *.kt !*.generated.swift".into(),
+            paths: ["Foo.swift", "Bar.generated.swift", "Baz.kt", "X.txt"]
+                .map(String::from)
+                .to_vec(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            result.iter().map(|hit| hit.index).collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+    }
+
+    #[test]
+    fn invalid_filters_are_rejected_before_scanning_paths() {
+        assert!(path_filter(&Constraint::Glob("[")).is_err());
+    }
+
+    #[test]
     fn unicode_offsets_are_utf16() {
         for (query, expected) in [
             ("View", vec![(9, 13)]),
@@ -245,8 +293,8 @@ pub unsafe extern "C" fn tatara_fff_search(
     }))
     .unwrap_or_else(|_| Err("FFF matcher failed.".into()));
     let output = match result {
-        Ok(hits) => serde_json::json!({ "hits": hits }),
-        Err(error) => serde_json::json!({ "error": error }),
+        Ok(hits) => Response::Results { hits },
+        Err(error) => Response::Failure { error },
     };
     let bytes = serde_json::to_vec(&output)
         .expect("JSON contains only serializable values")

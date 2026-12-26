@@ -28,7 +28,7 @@ func run(_ executable: String, _ arguments: [String], capture: Bool = false) thr
   process.arguments = [executable] + arguments
   process.currentDirectoryURL = root
   var environment = ProcessInfo.processInfo.environment
-  environment["MACOSX_DEPLOYMENT_TARGET"] = "15.0"
+  environment["MACOSX_DEPLOYMENT_TARGET"] = "27.0"
   environment["CARGO_ENCODED_RUSTFLAGS"] = [
     "--remap-path-prefix",
     root.path + "=.",
@@ -148,7 +148,7 @@ for package in packages.sorted(by: { ($0["name"] as! String) < ($1["name"] as! S
 
 licenses += [
   "Rust standard library",
-  "Source: https://github.com/rust-lang/rust/tree/1.99.1",
+  "Source: https://github.com/rust-lang/rust/tree/1.101.0",
   try String(contentsOf: root.appendingPathComponent("Native/FFFBridge/Rust-LICENSE-MIT.txt"), encoding: .utf8),
 ]
 try licenses.joined(separator: "\n").write(
@@ -167,8 +167,8 @@ for relative in inputs {
 let binary = destination.appendingPathComponent("macos-arm64_x86_64/libtatara_fff.a")
 let provenance: [String: Any] = [
   "repository": "https://github.com/dmtrKovalenko/fff",
-  "revision": "977102516557c29a1ed92fa3792384f353f652a3",
-  "rust": "1.99.1",
+  "revision": "a0ad633f6a2657752dab89b4819249a3115faaf6",
+  "rust": "1.101.0",
   "sources": hashes,
   "sha256": try SHA256.hash(data: Data(contentsOf: binary)).map { String(format: "%02x", $0) }.joined(),
 ]
